@@ -42,6 +42,10 @@ import webbrowser
 from pathlib import Path
 from typing import Any, Optional
 
+# Optional pre-filled Hub URL (dynamically injected when downloaded from a deployed Hub; empty in open-source repo)
+DEFAULT_HUB_URL = ""
+DEFAULT_HUB_LABEL = ""
+
 # ==============================================================================
 # 1. Local Security Whitelist (independently enforced by Worker!)
 # ==============================================================================
@@ -609,7 +613,28 @@ class ComfyPartyWorker:
         self.allowed_recipes = [str(x).strip() for x in (cfg.get("allowed_recipes") or []) if str(x).strip()]
         self.exclude_loras = [str(x).strip() for x in (cfg.get("exclude_loras") or []) if str(x).strip()]
         self.exclude_unets = [str(x).strip() for x in (cfg.get("exclude_unets") or []) if str(x).strip()]
+        self.recent_hubs = [str(x).strip().rstrip("/") for x in (cfg.get("recent_hubs") or []) if str(x).strip()]
+        if self.hub_raw and self.hub_raw not in self.recent_hubs and self.hub_raw != "http://127.0.0.1:18288":
+            self.recent_hubs.insert(0, self.hub_raw)
+        self.recent_hubs = self.recent_hubs[:6]
         self.excluded_count = 0
+
+    def get_hub_presets(self) -> list[dict[str, str]]:
+        presets: list[dict[str, str]] = []
+        seen: set[str] = set()
+        if DEFAULT_HUB_URL:
+            u = DEFAULT_HUB_URL.rstrip("/")
+            presets.append({"label": f"🌐 {DEFAULT_HUB_LABEL or '官方公网中转站'}（默认 · 无需本机公网 IP）", "url": u})
+            seen.add(u)
+        for u in self.recent_hubs:
+            if u not in seen:
+                presets.append({"label": f"🕒 最近使用 · {u}", "url": u})
+                seen.add(u)
+        local_u = "http://127.0.0.1:18288"
+        if local_u not in seen:
+            presets.append({"label": "🧪 本机开发测试站 (127.0.0.1:18288)", "url": local_u})
+            seen.add(local_u)
+        return presets
 
     def export_config(self) -> dict[str, Any]:
         return {
@@ -627,6 +652,7 @@ class ComfyPartyWorker:
             "allowed_recipes": self.allowed_recipes,
             "exclude_loras": self.exclude_loras,
             "exclude_unets": self.exclude_unets,
+            "recent_hubs": self.recent_hubs,
         }
 
     def save_config(self) -> None:
@@ -728,6 +754,7 @@ class ComfyPartyWorker:
             "recipes": self.local_recipe_status,
             "matched_recipes": self.matched_recipes,
             "jobs_completed": self.jobs_completed,
+            "hub_presets": self.get_hub_presets(),
             "config": self.export_config(),
             "config_path": str(self.config_path),
             "logs": list(self.logs),
@@ -1178,8 +1205,9 @@ h1{font-size:15px;margin:0} h2{font-size:13px;margin:0}
 .fgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .field{display:flex;flex-direction:column;gap:5px}
 .field label{font-size:12px;font-weight:600;color:var(--dim)}
-input[type="text"],input[type="password"],input[type="number"]{width:100%;font:inherit;font-size:13px;color:var(--ink);background:var(--fill);border:1px solid var(--hair);border-radius:11px;padding:8px 10px;outline:none}
-input:focus{border-color:var(--accent);background:var(--glass-s)}
+input[type="text"],input[type="password"],input[type="number"],select{width:100%;font:inherit;font-size:13px;color:var(--ink);background:var(--fill);border:1px solid var(--hair);border-radius:11px;padding:8px 10px;outline:none}
+input:focus,select:focus{border-color:var(--accent);background:var(--glass-s)}
+select option{background:var(--bg);color:var(--ink)}
 .specs{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px}
 .spec{padding:9px 11px;border-radius:12px;background:var(--fill);border:1px solid var(--hair)}
 .spec .k{font-size:11px;color:var(--faint)} .spec .v{font-size:13px;font-weight:700;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1220,7 +1248,11 @@ footer{text-align:right;font-size:11px;color:var(--faint)}
           <button class="btn primary sm" id="saveBtn">💾 保存配置</button>
         </div>
         <div class="fgrid">
-          <div class="field" style="grid-column:1/-1"><label>中转站地址 (Hub URL)</label><input id="fHub" type="text" placeholder="https://your-site.example/draw"></div>
+          <div class="field" style="grid-column:1/-1">
+            <label>公网中转站（本机无需公网 IP，自动出站连接）</label>
+            <select id="fHubPreset"></select>
+          </div>
+          <div class="field" id="customHubWrap" style="grid-column:1/-1"><label>中转站地址 (Hub URL)</label><input id="fHub" type="text" placeholder="从小锅饭下载的版本已自动预填，或在此手动填写"></div>
           <div class="field"><label>节点接入密钥 (cpw_...)</label><input id="fKey" type="password" placeholder="网页「贡献算力」里生成的密钥"></div>
           <div class="field"><label>节点展示昵称</label><input id="fName" type="text" placeholder="例如：阿泽的4070Ti"></div>
           <div class="field"><label>本机 ComfyUI 地址</label><input id="fComfy" type="text"></div>
@@ -1293,8 +1325,45 @@ $('themeBtn').onclick = () => {
   localStorage.setItem('cpw-theme', cur);
 };
 
-function fillForm(cfg){
+function syncHubPresets(presets, curUrl){
+  const sel = $('fHubPreset');
+  const norm = (curUrl || '').replace(/\/+$/, '');
+  sel.innerHTML = '';
+  (presets || []).forEach(p => {
+    const o = document.createElement('option');
+    o.value = p.url;
+    o.textContent = p.label;
+    sel.appendChild(o);
+  });
+  const cust = document.createElement('option');
+  cust.value = '__custom__';
+  cust.textContent = '✏️ 手动填写其他中转站地址';
+  sel.appendChild(cust);
+  const matched = (presets || []).some(p => p.url === norm);
+  sel.value = matched ? norm : '__custom__';
+  $('customHubWrap').style.display = matched ? 'none' : 'flex';
+}
+
+$('fHubPreset').onchange = () => {
+  const v = $('fHubPreset').value;
+  if(v && v !== '__custom__'){
+    $('fHub').value = v;
+    $('customHubWrap').style.display = 'none';
+  } else {
+    $('customHubWrap').style.display = 'flex';
+    $('fHub').focus();
+  }
+};
+$('fHub').oninput = () => {
+  if(!lastState) return;
+  const norm = $('fHub').value.trim().replace(/\/+$/, '');
+  const presets = lastState.hub_presets || [];
+  $('fHubPreset').value = presets.some(p => p.url === norm) ? norm : '__custom__';
+};
+
+function fillForm(cfg, presets){
   $('fHub').value = cfg.hub || '';
+  syncHubPresets(presets, cfg.hub || '');
   $('fKey').value = cfg.key || '';
   $('fName').value = cfg.name || '';
   $('fComfy').value = cfg.comfy_url || 'http://127.0.0.1:8188';
@@ -1330,7 +1399,7 @@ function readForm(){
 
 function render(d){
   lastState = d;
-  if(!loadedOnce){ fillForm(d.config); loadedOnce = true; }
+  if(!loadedOnce){ fillForm(d.config, d.hub_presets); loadedOnce = true; }
   const stMap = {
     idle: ['good','已上线 · 空闲接单'],
     busy_job: ['accent','已上线 · 正在帮画'],
@@ -1389,6 +1458,7 @@ $('saveBtn').onclick = async () => {
   try {
     const d = await api('/api/config', readForm());
     $('recGrid').dataset.built = '';
+    syncHubPresets(d.hub_presets, d.config.hub);
     render(d);
     toast('配置已保存并生效');
   } catch(e){ toast(e.message); }
@@ -1535,7 +1605,7 @@ def main() -> None:
 
     default_cfg_path = Path(args.config) if args.config else (Path(__file__).resolve().parent / "worker.local.json")
     cfg: dict[str, Any] = {
-        "hub": "http://127.0.0.1:18288",
+        "hub": DEFAULT_HUB_URL or "http://127.0.0.1:18288",
         "key": "",
         "name": socket.gethostname(),
         "owner_name": "",

@@ -878,6 +878,8 @@
     const keyPart = state.latestKey ? ` --key "${state.latestKey}"` : ' --key "填你生成的cpw_密钥"';
     const namePart = ` --name "${state.latestKeyLabel || '我的主力显卡'}"`;
     $('workerCmdBox').textContent = `python comfy_worker.py --hub "${hubUrl}"${keyPart}${namePart} --exclude-loras "private_face,my_lora"`;
+    const dlLink = document.querySelector('a[download="comfy_worker.py"]');
+    if (dlLink) dlLink.href = `./api/worker-script?hub=${encodeURIComponent(hubUrl)}`;
   }
 
   async function loadWorkerKeys() {

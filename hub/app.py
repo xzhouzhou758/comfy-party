@@ -33,6 +33,7 @@ DATA_DIR = Path(os.environ.get("COMFYPARTY_DATA_DIR", str(ROOT_DIR / "data")))
 HOST = os.environ.get("COMFYPARTY_HOST", "127.0.0.1")
 PORT = int(os.environ.get("COMFYPARTY_PORT", "18288"))
 BASE_PATH = os.environ.get("COMFYPARTY_BASE_PATH", "").rstrip("/")
+PUBLIC_URL = os.environ.get("COMFYPARTY_PUBLIC_URL", "").strip().rstrip("/")
 SITE_TITLE = os.environ.get("COMFYPARTY_SITE_TITLE", "ComfyParty · 共享算力画室")
 STATIC_WORKER_SECRET = os.environ.get("COMFYPARTY_WORKER_SECRET", "").strip()
 JOB_TIMEOUT_SEC = int(os.environ.get("COMFYPARTY_JOB_TIMEOUT", "240"))
@@ -941,8 +942,27 @@ document.getElementById('go').onclick = async () => {{
         await self._require_user(request)
         if not WORKER_SCRIPT.is_file():
             return web.Response(status=404, text="Worker script not found")
+        script_text = WORKER_SCRIPT.read_text(encoding="utf-8")
+
+        # Auto-inject this Hub's public URL into downloaded worker script (keeps open-source repo clean!)
+        hub_url = PUBLIC_URL
+        if not hub_url:
+            q_hub = str(request.query.get("hub") or "").strip().rstrip("/")
+            if q_hub.startswith(("http://", "https://")) and len(q_hub) <= 200 and "\n" not in q_hub and "\r" not in q_hub:
+                hub_url = q_hub
+            else:
+                proto = request.headers.get("X-Forwarded-Proto", request.scheme)
+                host = request.headers.get("X-Forwarded-Host", request.host)
+                hub_url = f"{proto}://{host}{BASE_PATH}".rstrip("/")
+
+        if hub_url:
+            safe_url_lit = json.dumps(hub_url, ensure_ascii=False)
+            safe_name_lit = json.dumps(SITE_TITLE.split("·")[0].strip() or "默认推荐中转站", ensure_ascii=False)
+            script_text = script_text.replace('DEFAULT_HUB_URL = ""', f"DEFAULT_HUB_URL = {safe_url_lit}", 1)
+            script_text = script_text.replace('DEFAULT_HUB_LABEL = ""', f"DEFAULT_HUB_LABEL = {safe_name_lit}", 1)
+
         return web.Response(
-            text=WORKER_SCRIPT.read_text(encoding="utf-8"),
+            text=script_text,
             content_type="text/x-python",
             headers={"Content-Disposition": 'attachment; filename="comfy_worker.py"'},
         )
