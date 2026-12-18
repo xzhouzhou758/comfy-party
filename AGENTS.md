@@ -12,7 +12,7 @@
 1. **NEVER expose personal face / private LoRAs**: Before starting a Worker, inspect the user's ComfyUI `LoraLoader` list (`GET http://127.0.0.1:8188/object_info/LoraLoader`), identify any custom/private person LoRAs, confirm with the user, and put those keywords into `exclude_loras` in `worker.local.json` (which is gitignored).
 2. **NEVER commit secrets or local configs**: `.env`, `worker/worker.json`, `worker/worker.local.json`, and `data/` are gitignored. Never hardcode private domains, IPs, tokens, or personal LoRA names into tracked files.
 3. **NEVER touch the user's system proxy or ComfyUI core PyTorch**: `worker/comfy_worker.py` uses Python 3.9+ standard library ONLY (`pip install` is NOT required). Always bypass proxies for `127.0.0.1` (already built into `comfy_worker.py`).
-4. **Respect low-VRAM cards**: Do not override `--max-loras` above hardware limits (`<10 GB VRAM -> 2`, `10–15.9 GB -> 4`, `>=16 GB -> 6`) unless the user explicitly asks.
+4. **Respect low-VRAM cards**: Do not override `--max-loras` above hardware limits (`<10 GB VRAM -> 4`, `10–15.9 GB -> 12`, `>=16 GB -> 16`) unless the user explicitly asks.
 
 ---
 

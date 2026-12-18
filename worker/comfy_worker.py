@@ -349,12 +349,12 @@ def _filter_excluded(items: list[str], patterns: list[str]) -> list[str]:
 
 def _recommended_max_loras(vram_total_gb: float) -> int:
     if vram_total_gb <= 0:
-        return 3
+        return 8
     if vram_total_gb < 10.0:
-        return 2
-    if vram_total_gb < 16.0:
         return 4
-    return 6
+    if vram_total_gb < 16.0:
+        return 12
+    return 16
 
 
 def probe_nvidia_smi() -> Optional[dict[str, Any]]:
@@ -608,7 +608,7 @@ class ComfyPartyWorker:
         self.owner_guard = bool(cfg.get("owner_guard", True))
         self.max_gpu_util = max(20, min(100, int(cfg.get("max_gpu_util", 65) or 65)))
         self.min_free_vram_gb = max(0.5, min(20.0, float(cfg.get("min_free_vram_gb", 2.5) or 2.5)))
-        self.max_loras_override = max(0, min(6, int(cfg.get("max_loras", 0) or 0)))
+        self.max_loras_override = max(0, min(16, int(cfg.get("max_loras", 0) or 0)))
         self.max_loras = self.max_loras_override or _recommended_max_loras(self.vram_total_gb)
         self.allowed_recipes = [str(x).strip() for x in (cfg.get("allowed_recipes") or []) if str(x).strip()]
         self.exclude_loras = [str(x).strip() for x in (cfg.get("exclude_loras") or []) if str(x).strip()]
@@ -796,7 +796,7 @@ class ComfyPartyWorker:
                 pass
 
     def audit_workflow_locally(self, workflow: dict[str, Any], job_id: str) -> dict[str, Any]:
-        if not isinstance(workflow, dict) or not workflow or len(workflow) > 40:
+        if not isinstance(workflow, dict) or not workflow or len(workflow) > 48:
             raise ValueError("工作流结构异常或节点数量超限")
 
         safe_jid = re.sub(r"[^a-zA-Z0-9_-]", "", job_id)[:40] or "job"
@@ -1337,7 +1337,7 @@ footer{text-align:right;font-size:11px;color:var(--faint)}
           <div class="fgrid">
             <div class="field"><label>本机 ComfyUI 地址</label><input id="fComfy" type="text"></div>
             <div class="field"><label>本机 Ollama 地址</label><input id="fOllama" type="text"></div>
-            <div class="field"><label>LoRA 上限（0=按显存自动）</label><input id="fMaxLora" type="number" min="0" max="6"></div>
+            <div class="field"><label>LoRA 上限（0=自动：8G=4 / 12G=12 / 16G+=16）</label><input id="fMaxLora" type="number" min="0" max="16"></div>
             <div class="field"><label>打游戏避让 GPU 阈值 (%)</label><input id="fGpuUtil" type="number" min="20" max="100"></div>
           </div>
           <div class="row" style="margin-top:10px">
@@ -1780,7 +1780,7 @@ def main() -> None:
     ap.add_argument("--no-owner-guard", action="store_true", help="关闭主人优先显存/队列避让")
     ap.add_argument("--max-gpu-util", type=int, default=0, help="GPU 占用超过该百分比时自动让路（默认 65）")
     ap.add_argument("--min-free-vram", type=float, default=0.0, help="外部占用后剩余可用显存低于该 GB 数时让路（默认 2.5）")
-    ap.add_argument("--max-loras", type=int, default=-1, help="单次最多挂载 LoRA 数（0=按显存自动：8G=2, 12G=4, 16G+=6）")
+    ap.add_argument("--max-loras", type=int, default=-1, help="单次最多挂载 LoRA 数（0=按显存自动：8G=4, 12G=12, 16G+=16）")
     ap.add_argument("--only-recipes", default="", help="仅开放指定配方，逗号分隔（例如 moss_2d,krea2）")
     ap.add_argument("--exclude-loras", default="", help="隐私过滤：排除包含这些关键词/正则的私人 LoRA（逗号分隔）")
     ap.add_argument("--exclude-unets", default="", help="隐私过滤：排除包含这些关键词/正则的私人底模（逗号分隔）")

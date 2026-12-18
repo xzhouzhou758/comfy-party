@@ -1021,7 +1021,7 @@ document.getElementById('go').onclick = async () => {{
             node_name = str(hello.get("name") or default_name).strip()[:36] or default_name
             vram_total = float(hello.get("vram_total_gb") or 0)
             req_max_loras = int(hello.get("max_loras") or 0)
-            max_loras = max(0, min(6, req_max_loras)) if req_max_loras > 0 else recommended_max_loras(vram_total)
+            max_loras = max(0, min(16, req_max_loras)) if req_max_loras > 0 else recommended_max_loras(vram_total)
             inv = hello.get("inventory") or {}
             allowed_recipes = list(hello.get("allowed_recipes") or [])
             matched_recipes = match_inventory(inv, allowed_recipes, max_loras=max_loras)

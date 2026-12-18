@@ -75,42 +75,62 @@ RECIPE_CATALOG: list[dict[str, Any]] = [
         "unet_patterns": [r"pornmaster.*moss", r"moss.*sft", r"moss.*turbo", r"moss"],
         "clip_patterns": [r"qwen3\.5", r"qwen3_5", r"moss"],
         "vae_patterns": [r"flux2[-_]?vae"],
-        "lora_hint_patterns": [r"moss", r"luminous", r"komore", r"hina", r"feverdream", r"ruby"],
+        "lora_hint_patterns": [r"moss", r"luminous", r"komore", r"hina", r"feverdream", r"ruby", r"detail"],
         "presets": [
             {
-                "id": "moss_2d_luminous",
-                "name": "璀璨 2.5D 半厚涂（推荐）",
+                "id": "moss_2d_full",
+                "name": "🌟 满血二次元完全体（推荐）",
                 "style": "二次元2.5D",
                 "steps": 12,
                 "cfg": 1.0,
                 "lora_rules": [
-                    {"pattern": r"moss_image_sft_4step|moss.*4step", "strength": 0.75},
-                    {"pattern": r"luminous_sft", "strength": 0.80},
-                    {"pattern": r"moss_detailer", "strength": 0.45},
-                    {"pattern": r"komorebeams|9d6_komore", "strength": 0.45},
+                    {"pattern": r"moss_image_sft_4step|moss.*4step", "strength": 1.0},
+                    {"pattern": r"moss-masterpieces", "strength": 1.0},
+                    {"pattern": r"moss_RBEv2", "strength": 0.51},
+                    {"pattern": r"rubyprilora", "strength": 0.60},
+                    {"pattern": r"asianMix|hina_MOSS", "strength": 0.55},
+                    {"pattern": r"moss_detailer", "strength": 0.50},
+                    {"pattern": r"moss_detail_slider|detail_slider", "strength": 0.80},
+                    {"pattern": r"komorebeams|9d6_komore", "strength": 0.50},
+                    {"pattern": r"luminous_sft", "strength": 0.40},
+                    {"pattern": r"context_detaile", "strength": 0.40},
+                    {"pattern": r"feverdream", "strength": 0.30},
+                ],
+            },
+            {
+                "id": "moss_2d_luminous",
+                "name": "✨ 璀璨 2.5D 均衡（4 LoRA）",
+                "style": "二次元2.5D",
+                "steps": 12,
+                "cfg": 1.0,
+                "lora_rules": [
+                    {"pattern": r"moss_image_sft_4step|moss.*4step", "strength": 1.0},
+                    {"pattern": r"luminous_sft", "strength": 0.75},
+                    {"pattern": r"moss_detailer", "strength": 0.50},
+                    {"pattern": r"komorebeams|9d6_komore", "strength": 0.50},
                 ],
             },
             {
                 "id": "moss_2d_anime",
-                "name": "清透日系插画",
+                "name": "🌸 清透日系插画",
                 "style": "清透日系",
                 "steps": 12,
                 "cfg": 1.0,
                 "lora_rules": [
-                    {"pattern": r"moss_image_sft_4step|moss.*4step", "strength": 0.75},
+                    {"pattern": r"moss_image_sft_4step|moss.*4step", "strength": 1.0},
                     {"pattern": r"asianMix|hina_MOSS", "strength": 0.65},
-                    {"pattern": r"moss-masterpieces", "strength": 0.45},
+                    {"pattern": r"moss-masterpieces", "strength": 0.60},
                     {"pattern": r"context_detaile", "strength": 0.40},
                 ],
             },
             {
                 "id": "moss_2d_lite",
-                "name": "轻量极速（省显存）",
+                "name": "⚡ 轻量极速（1 LoRA 省显存）",
                 "style": "二次元2.5D",
                 "steps": 10,
                 "cfg": 1.0,
                 "lora_rules": [
-                    {"pattern": r"moss_image_sft_4step|moss.*4step", "strength": 0.75},
+                    {"pattern": r"moss_image_sft_4step|moss.*4step", "strength": 1.0},
                 ],
             },
         ],
@@ -405,12 +425,12 @@ RECIPE_MAP: dict[str, dict[str, Any]] = {r["id"]: r for r in RECIPE_CATALOG}
 
 def recommended_max_loras(vram_total_gb: float) -> int:
     if vram_total_gb <= 0:
-        return 3
+        return 8
     if vram_total_gb < 10.0:
-        return 2
-    if vram_total_gb < 16.0:
         return 4
-    return 6
+    if vram_total_gb < 16.0:
+        return 12
+    return 16
 
 
 def _match_ranked(candidates: list[str], patterns: list[str]) -> list[str]:
@@ -559,7 +579,7 @@ def build_safe_workflow(
 
     avail_nodes: set[str] = set(worker_inventory.get("nodes") or [])
     avail_loras: set[str] = set(worker_inventory.get("loras") or [])
-    lora_cap = max(0, min(6, int(max_loras or worker_match.get("max_loras") or 4)))
+    lora_cap = max(0, min(16, int(max_loras or worker_match.get("max_loras") or 12)))
 
     prompt_text = str(params.get("prompt") or "").strip()
     if not prompt_text:
