@@ -3,6 +3,9 @@ __pycache__/
 .venv/
 .env
 data/
+data_test*/
 worker/worker.json
+worker/worker.local.json
+worker/*.private.json
 *.log
 .DS_Store

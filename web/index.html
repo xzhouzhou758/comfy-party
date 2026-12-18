@@ -62,12 +62,16 @@
               </div>
               <div class="recipe-pills" id="recipePills"></div>
 
-              <div class="params-grid" style="margin-top:12px">
+              <div class="params-grid g3" style="margin-top:12px">
                 <div class="field">
                   <label>算力节点</label>
                   <select id="workerSelect">
-                    <option value="auto">⚡ 自动分配空闲节点</option>
+                    <option value="auto">⚡ 自动分配（忙时自动排队）</option>
                   </select>
+                </div>
+                <div class="field">
+                  <label>画风预设（含 LoRA）</label>
+                  <select id="presetSelect"></select>
                 </div>
                 <div class="field">
                   <label>底模变体</label>
@@ -187,7 +191,7 @@
 
             <!-- 高级折叠：负向提示词 & LoRA -->
             <details class="card glass fold">
-              <summary><span>高级选项（负向提示词与可选 LoRA）</span></summary>
+              <summary><span id="advFoldTitle">高级选项（负向提示词与绑定 LoRA）</span></summary>
               <div class="fold-body">
                 <div class="field">
                   <label>负向提示词</label>
@@ -195,8 +199,11 @@
                 </div>
                 <div class="field" style="margin-top:10px">
                   <label>
-                    <span>可选 LoRA（最多 3 个）</span>
-                    <button class="btn sm" type="button" id="addLoraBtn">+ 添加 LoRA</button>
+                    <span id="loraLimitLabel">已绑定 LoRA（按显卡显存自动限流）</span>
+                    <div class="actions-row">
+                      <button class="btn sm" type="button" id="clearLoraBtn">清空</button>
+                      <button class="btn sm" type="button" id="addLoraBtn">+ 添加</button>
+                    </div>
                   </label>
                   <div id="loraContainer"></div>
                 </div>
@@ -209,7 +216,10 @@
             <div class="card glass">
               <div class="card-head">
                 <h2 class="card-title">实时预览</h2>
-                <span class="chip" id="jobStateChip">待命</span>
+                <div class="actions-row">
+                  <button class="btn sm danger" id="cancelJobBtn" style="display:none">✕ 取消排队</button>
+                  <span class="chip" id="jobStateChip">待命</span>
+                </div>
               </div>
 
               <div class="meter" id="jobMeter" style="margin-bottom:10px"><i id="jobMeterBar"></i></div>
@@ -304,13 +314,14 @@
           <div class="col-stack">
             <div class="card glass">
               <div class="card-head">
-                <h2 class="card-title">2. 一行命令上线（零依赖，无需公网 IP）</h2>
+                <h2 class="card-title">2. 一键启动本机控制台（零依赖，无需公网 IP）</h2>
                 <a class="btn sm primary" href="./api/worker-script" download="comfy_worker.py">⬇ 下载 comfy_worker.py</a>
               </div>
               <div class="code-box" id="workerCmdBox"></div>
               <div class="actions-row" style="margin-top:10px">
-                <button class="btn sm" id="copyWorkerCmdBtn">复制启动命令</button>
-                <button class="btn sm" id="copyCheckCmdBtn">复制模型自检命令</button>
+                <button class="btn sm" id="copyWorkerCmdBtn">复制命令行启动</button>
+                <button class="btn sm" id="copyCheckCmdBtn">复制模型自检</button>
+                <span class="chip accent">直接运行 python comfy_worker.py 会打开本机 18289 一键上下线面板</span>
               </div>
             </div>
 
@@ -320,9 +331,10 @@
               </div>
               <ul class="help-list">
                 <li><strong>不用下载新模型</strong>：Worker 启动自动扫描本机已有 ComfyUI 底模，能跑哪套亮哪套；也可用 <code>--only-recipes</code> 指定只开放部分模型。</li>
-                <li><strong>主人绝对优先</strong>：当你自己在本机 ComfyUI 画图、或打游戏导致 GPU 占用 ≥ 65% / 显存不足时，节点自动暂停让路。</li>
+                <li><strong>私人 LoRA 一键屏蔽</strong>：用 <code>--exclude-loras "关键词1,关键词2"</code> 即可在扫描阶段物理隐藏私人人脸或私有微调 LoRA，根本不上报给中转站。</li>
+                <li><strong>按显存自动护航</strong>：自动按显卡显存限制单次最大 LoRA 数（8G≤2 / 12G≤4 / 16G+≤6，可用 <code>--max-loras</code> 自定义），低显存机器绝不会被压爆。</li>
+                <li><strong>主人绝对优先 + 忙时自动排队</strong>：主人在画图或打游戏（GPU 占用 ≥ 65%）时自动让路，他人任务平稳入队等待、空闲后自动续画。</li>
                 <li><strong>本地硬白名单</strong>：网页端不能上传任意工作流，Worker 本机硬编码安全节点白名单，自动拒绝一切陌生/高危节点，且无法读取你电脑任何文件。</li>
-                <li><strong>同机 Ollama 扩写</strong>：若本机开了 Ollama，扩写完立即传 <code>keep_alive: 0</code> 释放全部显存；不愿共享扩写加 <code>--no-ollama</code> 即可。</li>
               </ul>
             </div>
           </div>

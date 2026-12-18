@@ -1,10 +1,12 @@
-"""Built-in audited ComfyUI model recipes, auto-discovery matching, and safe workflow builder.
+"""Built-in audited ComfyUI model recipes, style presets with VRAM-aware LoRA caps,
+auto-discovery matching, and safe workflow builder.
 
 Security contract:
   - Web clients NEVER submit raw ComfyUI workflow JSON.
   - Hub builds graphs strictly from audited recipes using SAFE_NODE_WHITELIST.
   - Every model/CLIP/VAE/LoRA filename MUST come from the Worker's own reported inventory.
-  - Workers independently re-validate every class_type against SAFE_NODE_WHITELIST.
+  - LoRA count is capped by each Worker's VRAM-aware `max_loras` hardware limit.
+  - Workers independently re-validate every class_type, path, privacy blocklist, and LoRA cap.
 """
 
 from __future__ import annotations
@@ -73,13 +75,50 @@ RECIPE_CATALOG: list[dict[str, Any]] = [
         "unet_patterns": [r"pornmaster.*moss", r"moss.*sft", r"moss.*turbo", r"moss"],
         "clip_patterns": [r"qwen3\.5", r"qwen3_5", r"moss"],
         "vae_patterns": [r"flux2[-_]?vae"],
-        "lora_hint_patterns": [r"moss", r"sft", r"2d", r"anime"],
-        "auto_turbo_lora_patterns": [r"moss.*4step", r"moss_image_sft_4step"],
+        "lora_hint_patterns": [r"moss", r"luminous", r"komore", r"hina", r"feverdream", r"ruby"],
+        "presets": [
+            {
+                "id": "moss_2d_luminous",
+                "name": "璀璨 2.5D 半厚涂（推荐）",
+                "style": "二次元2.5D",
+                "steps": 12,
+                "cfg": 1.0,
+                "lora_rules": [
+                    {"pattern": r"moss_image_sft_4step|moss.*4step", "strength": 0.75},
+                    {"pattern": r"luminous_sft", "strength": 0.80},
+                    {"pattern": r"moss_detailer", "strength": 0.45},
+                    {"pattern": r"komorebeams|9d6_komore", "strength": 0.45},
+                ],
+            },
+            {
+                "id": "moss_2d_anime",
+                "name": "清透日系插画",
+                "style": "清透日系",
+                "steps": 12,
+                "cfg": 1.0,
+                "lora_rules": [
+                    {"pattern": r"moss_image_sft_4step|moss.*4step", "strength": 0.75},
+                    {"pattern": r"asianMix|hina_MOSS", "strength": 0.65},
+                    {"pattern": r"moss-masterpieces", "strength": 0.45},
+                    {"pattern": r"context_detaile", "strength": 0.40},
+                ],
+            },
+            {
+                "id": "moss_2d_lite",
+                "name": "轻量极速（省显存）",
+                "style": "二次元2.5D",
+                "steps": 10,
+                "cfg": 1.0,
+                "lora_rules": [
+                    {"pattern": r"moss_image_sft_4step|moss.*4step", "strength": 0.75},
+                ],
+            },
+        ],
         "starter_hint": {
-            "unet": "PornMaster_Moss_SFT_Turbo_V2_int8_convrot.safetensors (Civitai / MOSS-Image)",
+            "unet": "PornMaster_Moss_SFT_Turbo_V2_int8_convrot.safetensors",
             "clip": "qwen3.5_9b_int8_convrot.safetensors (CLIP type: moss_image)",
             "vae": "flux2-vae.safetensors",
-            "lora": "moss_image_sft_4step_v2.0.safetensors (可选加速，HF akhaliq/MOSS-Image-SFT-4-steps)",
+            "lora": "moss_image_sft_4step_v2.0.safetensors (可选加速)",
         },
     },
     {
@@ -102,7 +141,28 @@ RECIPE_CATALOG: list[dict[str, Any]] = [
         "unet_patterns": [r"moody[-_]?moss", r"moss(?!.*pornmaster)", r"moss"],
         "clip_patterns": [r"qwen3\.5", r"qwen3_5", r"moss"],
         "vae_patterns": [r"flux2[-_]?vae"],
-        "lora_hint_patterns": [r"moss"],
+        "lora_hint_patterns": [r"moss_detailer", r"context_detaile", r"moss"],
+        "presets": [
+            {
+                "id": "moss_real_clean",
+                "name": "纯净自然胶片（推荐）",
+                "style": "写实胶片",
+                "steps": 20,
+                "cfg": 2.5,
+                "lora_rules": [],
+            },
+            {
+                "id": "moss_real_detail",
+                "name": "质感细节强化",
+                "style": "写实胶片",
+                "steps": 20,
+                "cfg": 2.5,
+                "lora_rules": [
+                    {"pattern": r"moss_detailer", "strength": 0.40},
+                    {"pattern": r"context_detaile", "strength": 0.35},
+                ],
+            },
+        ],
         "starter_hint": {
             "unet": "Moody-Moss-Mix-V6 或官方 MOSS-Image UNET",
             "clip": "qwen3.5_9b_w4a8_gptq.safetensors / qwen3.5_9b_int8_convrot.safetensors",
@@ -129,7 +189,27 @@ RECIPE_CATALOG: list[dict[str, Any]] = [
         "unet_patterns": [r"moody[-_]?krea.*v8", r"krea2", r"krea"],
         "clip_patterns": [r"qwen3vl", r"qwen3[-_]?vl"],
         "vae_patterns": [r"qwen_image_vae", r"qwen_image_2\.1_vae"],
-        "lora_hint_patterns": [r"krea", r"k2"],
+        "lora_hint_patterns": [r"krea2_turbo", r"k2-v", r"krea"],
+        "presets": [
+            {
+                "id": "krea2_natural",
+                "name": "自然光 8 步直出（推荐）",
+                "style": "写实胶片",
+                "steps": 8,
+                "cfg": 1.0,
+                "lora_rules": [],
+            },
+            {
+                "id": "krea2_turbo4",
+                "name": "Turbo 4 步极速",
+                "style": "写实胶片",
+                "steps": 4,
+                "cfg": 1.0,
+                "lora_rules": [
+                    {"pattern": r"krea2_turbo_4step|krea2_turbo", "strength": 0.65},
+                ],
+            },
+        ],
         "starter_hint": {
             "unet": "krea2_raw_int8_convrot.safetensors 或 Moody-Krea-Mix-v8",
             "clip": "qwen3vl_4b_fp8_scaled.safetensors (CLIP type: krea2)",
@@ -164,7 +244,27 @@ RECIPE_CATALOG: list[dict[str, Any]] = [
         ],
         "clip_patterns": [r"qwen_3_4b", r"qwen3[-_]?4b", r"qwen_3_8b", r"qwen_3_06b"],
         "vae_patterns": [r"^ae\.safetensors$", r"(^|[/\\])ae\.safetensors$"],
-        "lora_hint_patterns": [r"zib", r"moody", r"z[-_]?image"],
+        "lora_hint_patterns": [r"小圆脸", r"zib", r"moody", r"z[-_]?image"],
+        "presets": [
+            {
+                "id": "z_image_fast",
+                "name": "极速自然光（最省显存）",
+                "style": "写实胶片",
+                "steps": 9,
+                "cfg": 1.0,
+                "lora_rules": [],
+            },
+            {
+                "id": "z_image_cute",
+                "name": "柔和萌系人像",
+                "style": "清透日系",
+                "steps": 9,
+                "cfg": 1.0,
+                "lora_rules": [
+                    {"pattern": r"小圆脸|moody-distillation", "strength": 0.65},
+                ],
+            },
+        ],
         "starter_hint": {
             "unet": "z_image_turbo_bf16.safetensors 或 Moody-Real / Amateur 系列",
             "clip": "qwen_3_4b_fp8_mixed.safetensors (CLIP type: lumina2)",
@@ -191,7 +291,27 @@ RECIPE_CATALOG: list[dict[str, Any]] = [
         "unet_patterns": [r"qwen[-_]?image"],
         "clip_patterns": [r"qwen_2\.5_vl", r"qwen2\.5.*vl"],
         "vae_patterns": [r"qwen_image_vae", r"qwen_image_2\.1_vae"],
-        "lora_hint_patterns": [r"qwen"],
+        "lora_hint_patterns": [r"qwen_image.*turbo", r"qwen_MCNL", r"qwen"],
+        "presets": [
+            {
+                "id": "qwen_std",
+                "name": "标准高清 20 步",
+                "style": "电影质感",
+                "steps": 20,
+                "cfg": 3.5,
+                "lora_rules": [],
+            },
+            {
+                "id": "qwen_turbo",
+                "name": "Turbo 加速 8 步",
+                "style": "电影质感",
+                "steps": 8,
+                "cfg": 1.5,
+                "lora_rules": [
+                    {"pattern": r"qwen_image.*turbo", "strength": 0.80},
+                ],
+            },
+        ],
         "starter_hint": {
             "unet": "qwen_image_2512_fp8_e4m3fn.safetensors",
             "clip": "qwen_2.5_vl_7b_fp8_scaled.safetensors (CLIP type: qwen_image)",
@@ -219,6 +339,16 @@ RECIPE_CATALOG: list[dict[str, Any]] = [
         "clip_patterns": [r"qwen_3_8b", r"qwen_3_4b", r"qwen3"],
         "vae_patterns": [r"flux2[-_]?vae"],
         "lora_hint_patterns": [r"klein", r"flux2"],
+        "presets": [
+            {
+                "id": "flux2_std",
+                "name": "Flux.2 标准 8 步",
+                "style": "电影质感",
+                "steps": 8,
+                "cfg": 1.0,
+                "lora_rules": [],
+            },
+        ],
         "starter_hint": {
             "unet": "flux-2-klein-9b-kv-fp8.safetensors",
             "clip": "qwen_3_8b_fp8mixed.safetensors (CLIP type: flux2)",
@@ -242,7 +372,28 @@ RECIPE_CATALOG: list[dict[str, Any]] = [
         "default_cfg": 5.5,
         "default_negative": "worst quality, low quality, bad anatomy, bad hands, extra digits, watermark, signature, blurry",
         "uses_checkpoint": True,
-        "lora_hint_patterns": [r"illustrious", r"ilus", r"pony", r"sdxl", r"noob"],
+        "lora_hint_patterns": [r"DynamicPose", r"People'sWorks", r"illustrious", r"ilus", r"pony", r"sdxl", r"noob"],
+        "presets": [
+            {
+                "id": "sdxl_clean",
+                "name": "经典纯净直出（推荐）",
+                "style": "二次元2.5D",
+                "steps": 24,
+                "cfg": 5.5,
+                "lora_rules": [],
+            },
+            {
+                "id": "sdxl_enhanced",
+                "name": "动态构图与光影增强",
+                "style": "二次元2.5D",
+                "steps": 24,
+                "cfg": 5.5,
+                "lora_rules": [
+                    {"pattern": r"DynamicPose", "strength": 0.60},
+                    {"pattern": r"People'sWorks|MoriiMee", "strength": 0.55},
+                ],
+            },
+        ],
         "starter_hint": {
             "checkpoint": "任意 SDXL / Illustrious / Pony .safetensors 底模（放在 models/checkpoints/）",
         },
@@ -252,8 +403,17 @@ RECIPE_CATALOG: list[dict[str, Any]] = [
 RECIPE_MAP: dict[str, dict[str, Any]] = {r["id"]: r for r in RECIPE_CATALOG}
 
 
+def recommended_max_loras(vram_total_gb: float) -> int:
+    if vram_total_gb <= 0:
+        return 3
+    if vram_total_gb < 10.0:
+        return 2
+    if vram_total_gb < 16.0:
+        return 4
+    return 6
+
+
 def _match_ranked(candidates: list[str], patterns: list[str]) -> list[str]:
-    """Return matching filenames ordered by pattern priority (deduplicated)."""
     out: list[str] = []
     seen: set[str] = set()
     for pat in patterns:
@@ -265,11 +425,43 @@ def _match_ranked(candidates: list[str], patterns: list[str]) -> list[str]:
     return out
 
 
+def _resolve_presets(
+    rec: dict[str, Any],
+    avail_loras: list[str],
+    max_loras: int,
+) -> list[dict[str, Any]]:
+    resolved: list[dict[str, Any]] = []
+    cap = max(0, int(max_loras))
+    for p in rec.get("presets") or []:
+        bound: list[dict[str, Any]] = []
+        used: set[str] = set()
+        for rule in p.get("lora_rules") or []:
+            if len(bound) >= cap:
+                break
+            rx = re.compile(rule["pattern"], re.I)
+            hit = next((x for x in avail_loras if x not in used and rx.search(x)), None)
+            if hit:
+                used.add(hit)
+                bound.append({"name": hit, "strength": float(rule.get("strength", 0.7))})
+        resolved.append(
+            {
+                "id": p["id"],
+                "name": p["name"],
+                "style": p.get("style", rec.get("default_style", "")),
+                "steps": int(p.get("steps", rec["default_steps"])),
+                "cfg": float(p.get("cfg", rec["default_cfg"])),
+                "loras": bound,
+            }
+        )
+    return resolved
+
+
 def match_inventory(
     inventory: dict[str, Any],
     allowed_recipes: Optional[list[str]] = None,
+    max_loras: int = 4,
 ) -> list[dict[str, Any]]:
-    """Inspect a Worker's ComfyUI inventory and return all ready recipes + matched models."""
+    """Inspect a Worker's ComfyUI inventory and return ready recipes + resolved VRAM-safe presets."""
     checkpoints: list[str] = list(inventory.get("checkpoints") or [])
     unets: list[str] = list(inventory.get("unets") or [])
     clips: list[str] = list(inventory.get("clips") or [])
@@ -290,6 +482,7 @@ def match_inventory(
             if not checkpoints or "CheckpointLoaderSimple" not in nodes:
                 continue
             rec_loras = _match_ranked(loras, rec.get("lora_hint_patterns") or []) or loras[:24]
+            presets = _resolve_presets(rec, loras, max_loras)
             matched.append(
                 {
                     "recipe_id": rid,
@@ -301,13 +494,13 @@ def match_inventory(
                     "clip": None,
                     "vae": None,
                     "loras": rec_loras[:30],
-                    "auto_lora": None,
+                    "presets": presets,
+                    "max_loras": max_loras,
                     "has_spectrum": False,
                 }
             )
             continue
 
-        # Diffusion UNET + CLIP + VAE architecture
         if "UNETLoader" not in nodes or "CLIPLoader" not in nodes or "VAELoader" not in nodes:
             continue
         req_clip_type = rec.get("clip_type")
@@ -320,8 +513,8 @@ def match_inventory(
         if not (m_unets and m_clips and m_vaes):
             continue
 
-        auto_loras = _match_ranked(loras, rec.get("auto_turbo_lora_patterns") or [])
         hint_loras = _match_ranked(loras, rec.get("lora_hint_patterns") or [])
+        presets = _resolve_presets(rec, loras, max_loras)
         matched.append(
             {
                 "recipe_id": rid,
@@ -333,7 +526,8 @@ def match_inventory(
                 "clip": m_clips[0],
                 "vae": m_vaes[0],
                 "loras": hint_loras[:30],
-                "auto_lora": auto_loras[0] if auto_loras else None,
+                "presets": presets,
+                "max_loras": max_loras,
                 "has_spectrum": "MossSpectrumKSampler" in nodes,
             }
         )
@@ -356,17 +550,16 @@ def build_safe_workflow(
     worker_inventory: dict[str, Any],
     params: dict[str, Any],
     job_id: str,
+    max_loras: int = 4,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Build a strictly whitelisted ComfyUI API workflow graph from pure parameters.
-
-    Returns (workflow_graph, resolved_meta).
-    """
+    """Build a strictly whitelisted ComfyUI API workflow graph from pure parameters."""
     rec = RECIPE_MAP.get(recipe_id)
     if not rec:
         raise ValueError(f"未知的模型配方: {recipe_id}")
 
     avail_nodes: set[str] = set(worker_inventory.get("nodes") or [])
     avail_loras: set[str] = set(worker_inventory.get("loras") or [])
+    lora_cap = max(0, min(6, int(max_loras or worker_match.get("max_loras") or 4)))
 
     prompt_text = str(params.get("prompt") or "").strip()
     if not prompt_text:
@@ -374,34 +567,50 @@ def build_safe_workflow(
     if len(prompt_text) > 4000:
         prompt_text = prompt_text[:4000]
 
-    negative_text = str(params.get("negative") if params.get("negative") is not None else rec.get("default_negative", "")).strip()[:2000]
+    # Resolve preset defaults if preset_id provided
+    preset_id = str(params.get("preset_id") or "").strip()
+    matched_presets: list[dict[str, Any]] = worker_match.get("presets") or []
+    chosen_preset = next((p for p in matched_presets if p["id"] == preset_id), None)
+    if not chosen_preset and matched_presets and params.get("loras") is None:
+        chosen_preset = matched_presets[0]
+
+    negative_text = str(
+        params.get("negative") if params.get("negative") is not None else rec.get("default_negative", "")
+    ).strip()[:2000]
     width = _clamp_dim(params.get("width"), rec["default_width"])
     height = _clamp_dim(params.get("height"), rec["default_height"])
-    steps = max(rec["min_steps"], min(rec["max_steps"], int(params.get("steps") or rec["default_steps"])))
+    default_steps = chosen_preset["steps"] if chosen_preset else rec["default_steps"]
+    default_cfg = chosen_preset["cfg"] if chosen_preset else rec["default_cfg"]
+    steps = max(rec["min_steps"], min(rec["max_steps"], int(params.get("steps") or default_steps)))
     seed = int(params.get("seed") or 0)
     if seed <= 0:
         import random
 
         seed = random.randint(1, 2_000_000_000)
 
-    cfg = float(params.get("cfg") if params.get("cfg") is not None else rec["default_cfg"])
+    cfg = float(params.get("cfg") if params.get("cfg") is not None else default_cfg)
     cfg = max(1.0, min(12.0, round(cfg, 2)))
 
-    # Validate chosen base model against Worker's own matched list
     allowed_models: list[str] = worker_match.get("models") or []
     chosen_model = str(params.get("model_name") or "").strip()
     if not chosen_model or chosen_model not in allowed_models:
         chosen_model = worker_match["default_model"]
 
-    # Validate up to 3 user-selected LoRAs against Worker's real LoRA list
+    # Validate LoRAs against Worker's real LoRA list AND hardware `lora_cap`
+    raw_loras = params.get("loras")
+    if raw_loras is None and chosen_preset:
+        raw_loras = chosen_preset.get("loras") or []
     selected_loras: list[tuple[str, float]] = []
-    raw_loras = params.get("loras") or []
+    seen_loras: set[str] = set()
     if isinstance(raw_loras, list):
-        for item in raw_loras[:3]:
+        for item in raw_loras:
+            if len(selected_loras) >= lora_cap:
+                break
             if not isinstance(item, dict):
                 continue
             lname = str(item.get("name") or "").strip()
-            if lname and lname in avail_loras:
+            if lname and lname in avail_loras and lname not in seen_loras:
+                seen_loras.add(lname)
                 st = max(-1.5, min(2.0, float(item.get("strength", 0.75))))
                 selected_loras.append((lname, round(st, 2)))
 
@@ -414,7 +623,6 @@ def build_safe_workflow(
         nid += 1
         return str(nid)
 
-    # ---- Case 1: SDXL / Illustrious Checkpoint ----
     if rec.get("uses_checkpoint"):
         ck_id = next_id()
         graph[ck_id] = {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": chosen_model}}
@@ -466,7 +674,6 @@ def build_safe_workflow(
         graph[dec_id] = {"class_type": "VAEDecode", "inputs": {"samples": [samp_id, 0], "vae": vae_ref}}
         save_src = [dec_id, 0]
 
-    # ---- Case 2: Modern UNET + CLIP + VAE (MOSS / Krea2 / Z-Image / Qwen-Image / Flux2) ----
     else:
         unet_id = next_id()
         graph[unet_id] = {
@@ -489,12 +696,6 @@ def build_safe_workflow(
         clip_ref = [clip_id, 0]
         vae_ref = [vae_id, 0]
 
-        # Auto-attach MOSS SFT 4-step LoRA when available and not already selected
-        auto_lora = worker_match.get("auto_lora")
-        if recipe_id == "moss_2d" and auto_lora and auto_lora in avail_loras:
-            if not any(x[0] == auto_lora for x in selected_loras):
-                selected_loras.insert(0, (auto_lora, 0.75))
-
         for lname, st in selected_loras:
             lid = next_id()
             graph[lid] = {
@@ -503,7 +704,6 @@ def build_safe_workflow(
             }
             model_ref = [lid, 0]
 
-        # Positive / Negative conditioning
         final_prompt = prompt_text
         if recipe_id == "moss_2d" and "<|visual|>" not in final_prompt:
             final_prompt = f"{MOSS_QUALITY_PREFIX} {final_prompt}"
@@ -518,7 +718,6 @@ def build_safe_workflow(
             neg_id = next_id()
             graph[neg_id] = {"class_type": "CLIPTextEncode", "inputs": {"clip": clip_ref, "text": negative_text}}
 
-        # Latent image node
         lat_id = next_id()
         if recipe_id in ("moss_2d", "moss_real", "flux2_klein") and "EmptyFlux2LatentImage" in avail_nodes:
             graph[lat_id] = {
@@ -536,7 +735,6 @@ def build_safe_workflow(
                 "inputs": {"width": width, "height": height, "batch_size": 1},
             }
 
-        # Sampling per family
         if recipe_id == "moss_2d" and "MossSpectrumKSampler" in avail_nodes:
             samp_id = next_id()
             graph[samp_id] = {
@@ -562,31 +760,22 @@ def build_safe_workflow(
         else:
             if recipe_id in ("moss_2d", "moss_real"):
                 ms_id = next_id()
-                graph[ms_id] = {
-                    "class_type": "ModelSamplingAuraFlow",
-                    "inputs": {"model": model_ref, "shift": 5.0},
-                }
+                graph[ms_id] = {"class_type": "ModelSamplingAuraFlow", "inputs": {"model": model_ref, "shift": 5.0}}
                 model_ref = [ms_id, 0]
                 sampler_name, scheduler = ("euler", "beta")
             elif recipe_id == "krea2":
                 sampler_name, scheduler = ("euler_ancestral", "beta")
             elif recipe_id == "z_image":
                 ms_id = next_id()
-                graph[ms_id] = {
-                    "class_type": "ModelSamplingAuraFlow",
-                    "inputs": {"model": model_ref, "shift": 3.0},
-                }
+                graph[ms_id] = {"class_type": "ModelSamplingAuraFlow", "inputs": {"model": model_ref, "shift": 3.0}}
                 model_ref = [ms_id, 0]
                 sampler_name, scheduler = ("dpmpp_2m_sde", "beta")
             elif recipe_id == "qwen_image":
                 ms_id = next_id()
-                graph[ms_id] = {
-                    "class_type": "ModelSamplingAuraFlow",
-                    "inputs": {"model": model_ref, "shift": 3.1},
-                }
+                graph[ms_id] = {"class_type": "ModelSamplingAuraFlow", "inputs": {"model": model_ref, "shift": 3.1}}
                 model_ref = [ms_id, 0]
                 sampler_name, scheduler = ("euler", "simple")
-            else:  # flux2_klein
+            else:
                 sampler_name, scheduler = ("euler", "simple")
 
             samp_id = next_id()
@@ -621,7 +810,6 @@ def build_safe_workflow(
         "inputs": {"images": save_src, "filename_prefix": prefix},
     }
 
-    # Final safety audit on Hub side
     for node_id, node in graph.items():
         ct = node.get("class_type", "")
         if ct not in SAFE_NODE_WHITELIST:
@@ -630,6 +818,8 @@ def build_safe_workflow(
     meta = {
         "recipe_id": recipe_id,
         "recipe_name": rec["name"],
+        "preset_id": chosen_preset["id"] if chosen_preset else "",
+        "preset_name": chosen_preset["name"] if chosen_preset else "",
         "model_name": chosen_model,
         "width": width,
         "height": height,

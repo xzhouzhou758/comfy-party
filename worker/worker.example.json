@@ -1,7 +1,7 @@
 {
   "hub": "https://your-portal-domain.example/draw",
-  "key": "cpw_replace_with_your_worker_key",
-  "name": "我的4070Ti主力卡",
+  "key": "cpw_YOUR_KEY_HERE",
+  "name": "我的主力显卡节点",
   "comfy_url": "http://127.0.0.1:8188",
   "ollama_url": "http://127.0.0.1:11434",
   "no_ollama": false,
@@ -9,5 +9,8 @@
   "owner_guard": true,
   "max_gpu_util": 65,
   "min_free_vram_gb": 2.5,
-  "allowed_recipes": []
+  "max_loras": 0,
+  "allowed_recipes": [],
+  "exclude_loras": ["private_face", "my_custom_lora"],
+  "exclude_unets": []
 }

@@ -22,7 +22,7 @@ from aiohttp import WSMsgType, web
 from auth import AuthManager, AuthUser
 from db import HubDB
 from prompts import STYLE_INSTRUCTIONS_ZH, build_expand_messages, build_translate_messages
-from recipes import RECIPE_CATALOG, RECIPE_MAP, build_safe_workflow, match_inventory
+from recipes import RECIPE_CATALOG, RECIPE_MAP, build_safe_workflow, match_inventory, recommended_max_loras
 from storage import LocalDiskStorage
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -36,7 +36,9 @@ BASE_PATH = os.environ.get("COMFYPARTY_BASE_PATH", "").rstrip("/")
 SITE_TITLE = os.environ.get("COMFYPARTY_SITE_TITLE", "ComfyParty · 共享算力画室")
 STATIC_WORKER_SECRET = os.environ.get("COMFYPARTY_WORKER_SECRET", "").strip()
 JOB_TIMEOUT_SEC = int(os.environ.get("COMFYPARTY_JOB_TIMEOUT", "240"))
+OWNER_WAIT_TIMEOUT_SEC = int(os.environ.get("COMFYPARTY_OWNER_WAIT_TIMEOUT", "600"))
 LLM_TIMEOUT_SEC = int(os.environ.get("COMFYPARTY_LLM_TIMEOUT", "120"))
+MAX_QUEUE_PER_WORKER = int(os.environ.get("COMFYPARTY_MAX_QUEUE", "12"))
 STORAGE_TTL_HOURS = float(os.environ.get("COMFYPARTY_STORAGE_TTL_HOURS", "24"))
 STORAGE_MAX_GB = float(os.environ.get("COMFYPARTY_STORAGE_MAX_GB", "20"))
 MAX_UPLOAD_MB = int(os.environ.get("COMFYPARTY_MAX_UPLOAD_MB", "32"))
@@ -57,6 +59,7 @@ class ConnectedWorker:
     comfy_version: str = ""
     allow_nsfw: bool = False
     owner_guard: bool = True
+    max_loras: int = 4
     state: str = "idle"  # idle | busy_job | busy_owner | paused
     state_reason: str = ""
     inventory: dict[str, Any] = field(default_factory=dict)
@@ -86,9 +89,11 @@ class ConnectedWorker:
             "comfy_version": self.comfy_version,
             "allow_nsfw": self.allow_nsfw,
             "owner_guard": self.owner_guard,
+            "max_loras": self.max_loras,
             "state": self.state,
             "state_reason": self.state_reason,
             "queue_depth": len(self.queued_job_ids),
+            "max_queue": MAX_QUEUE_PER_WORKER,
             "active_job_id": self.active_job_id,
             "recipes": self.recipes,
             "ollama_ok": len(self.ollama_models) > 0,
@@ -112,8 +117,9 @@ class RenderJob:
     workflow: dict[str, Any]
     meta: dict[str, Any]
     is_public: bool = True
-    state: str = "queued"  # queued | running | uploading | done | error
+    state: str = "queued"  # queued | running | uploading | done | error | cancelled
     stage: str = "排队等待节点空闲…"
+    queue_position: int = 0
     step: int = 0
     max_steps: int = 0
     percent: int = 0
@@ -143,6 +149,7 @@ class RenderJob:
             "model_name": self.model_name,
             "state": self.state,
             "stage": self.stage,
+            "queue_position": self.queue_position,
             "step": self.step,
             "max_steps": self.max_steps,
             "percent": self.percent,
@@ -192,7 +199,6 @@ class ComfyPartyHub:
                 self.storage.cleanup()
                 existing = {p.name for p in self.storage.root_dir.iterdir() if p.is_file()}
                 self.db.prune_missing_gallery(existing)
-                # Prune finished in-memory jobs older than 1 hour
                 cutoff = time.time() - 3600
                 stale = [jid for jid, j in self.jobs.items() if j.finished_at and j.finished_at < cutoff]
                 for jid in stale:
@@ -222,11 +228,30 @@ class ComfyPartyHub:
             },
         )
 
+    def _refresh_queue_positions(self, worker: ConnectedWorker) -> None:
+        """Recompute and broadcast live queue position for every waiting job on this worker."""
+        waiting_idx = 0
+        for jid in worker.queued_job_ids:
+            j = self.jobs.get(jid)
+            if not j or j.state != "queued":
+                continue
+            waiting_idx += 1
+            ahead = (1 if worker.active_job_id else 0) + (waiting_idx - 1)
+            j.queue_position = ahead
+            if worker.state == "busy_owner":
+                j.stage = f"排队中（前方 {ahead} 单 · 节点主人用卡中，空闲后自动开画）"
+            elif ahead > 0:
+                j.stage = f"排队中（前方还有 {ahead} 单，按顺序自动出图）"
+            else:
+                j.stage = "排在首位，准备开始渲染…"
+            self.broadcast_sse("job", j.to_public())
+
     def pick_worker(
         self,
         recipe_id: str,
         preferred_worker_id: str = "auto",
         require_ollama: bool = False,
+        allow_queue: bool = True,
     ) -> tuple[Optional[ConnectedWorker], Optional[dict[str, Any]], str]:
         if preferred_worker_id and preferred_worker_id != "auto":
             w = self.workers.get(preferred_worker_id)
@@ -234,6 +259,8 @@ class ComfyPartyHub:
                 return None, None, "所选算力节点已离线"
             if w.state == "paused":
                 return None, None, f"节点「{w.name}」主人已手动暂停接单"
+            if allow_queue and len(w.queued_job_ids) >= MAX_QUEUE_PER_WORKER:
+                return None, None, f"节点「{w.name}」排队已满（上限 {MAX_QUEUE_PER_WORKER} 单），请稍后再试或切换其他节点"
             if require_ollama and not w.ollama_models:
                 return None, None, f"节点「{w.name}」未启用本地 Ollama 扩写"
             if recipe_id:
@@ -243,10 +270,14 @@ class ComfyPartyHub:
                 return w, rm, ""
             return w, None, ""
 
-        # Auto scheduling: prefer idle -> busy_job (short queue) -> skip paused/busy_owner
+        # Auto scheduling: prefer idle -> busy_job (shortest queue) -> busy_owner (queueable!)
         candidates: list[tuple[tuple[int, int, float], ConnectedWorker, Optional[dict[str, Any]]]] = []
         for w in self.workers.values():
-            if w.state in ("paused", "busy_owner"):
+            if w.state == "paused":
+                continue
+            if not allow_queue and w.state == "busy_owner":
+                continue
+            if allow_queue and len(w.queued_job_ids) >= MAX_QUEUE_PER_WORKER:
                 continue
             if require_ollama and not w.ollama_models:
                 continue
@@ -255,7 +286,7 @@ class ComfyPartyHub:
                 rm = next((r for r in w.recipes if r["recipe_id"] == recipe_id), None)
                 if not rm:
                     continue
-            state_rank = 0 if w.state == "idle" else 1
+            state_rank = 0 if w.state == "idle" else (1 if w.state == "busy_job" else 2)
             score = (state_rank, len(w.queued_job_ids), -w.vram_free_gb)
             candidates.append((score, w, rm))
 
@@ -263,55 +294,60 @@ class ComfyPartyHub:
             if not self.workers:
                 return None, None, "当前没有在线算力节点，请先启动至少一个 Worker 贡献端"
             if require_ollama:
-                return None, None, "当前在线节点均未开启本地 Ollama 或正在优先服务主人"
-            return None, None, f"当前没有支持「{RECIPE_MAP.get(recipe_id, {}).get('name', recipe_id)}」且空闲的在线节点"
+                return None, None, "当前在线节点均未开启本地 Ollama 或已全部暂停"
+            return None, None, f"当前没有支持「{RECIPE_MAP.get(recipe_id, {}).get('name', recipe_id)}」且未暂停的在线节点"
 
         candidates.sort(key=lambda x: x[0])
         _, best_w, best_rm = candidates[0]
         return best_w, best_rm, ""
 
     async def _worker_queue_loop(self, worker: ConnectedWorker) -> None:
-        """Strictly serialize jobs per GPU worker, respecting owner-first priority."""
+        """Strictly serialize jobs per GPU worker, supporting full queueing & owner-first yielding."""
         try:
             while worker.worker_id in self.workers:
                 job_id = await worker.queue.get()
                 job = self.jobs.get(job_id)
-                if not job or job.state == "error":
+                if not job or job.state in ("error", "cancelled"):
                     if job_id in worker.queued_job_ids:
                         worker.queued_job_ids.remove(job_id)
+                    self._refresh_queue_positions(worker)
                     continue
 
-                # Wait briefly if owner is temporarily busy on local GPU
-                wait_owner_start = time.time()
+                # Wait patiently if owner is using local GPU or temporarily paused
+                wait_start = time.time()
                 while worker.state in ("busy_owner", "paused"):
-                    if worker.worker_id not in self.workers:
+                    if worker.worker_id not in self.workers or job.state == "cancelled":
                         break
                     job.stage = (
-                        "节点主人正在用显卡（主人优先，自动避让中…）"
+                        "节点主人正在用显卡（已排首位，空闲后自动开画…）"
                         if worker.state == "busy_owner"
-                        else "节点已暂停接单，等待恢复…"
+                        else "节点已暂停接单，等待主人恢复（可点击取消排队）…"
                     )
                     self.broadcast_sse("job", job.to_public())
-                    if time.time() - wait_owner_start > 180:
+                    if time.time() - wait_start > OWNER_WAIT_TIMEOUT_SEC:
                         job.state = "error"
-                        job.error = "节点主人长时间占用本地显卡，已自动取消排队"
+                        job.error = f"等待节点空闲超过 {OWNER_WAIT_TIMEOUT_SEC // 60} 分钟，已自动退出排队"
                         job.finished_at = time.time()
                         job.done_event.set()
                         self.broadcast_sse("job", job.to_public())
                         break
                     await asyncio.sleep(2.5)
 
-                if job.state == "error" or worker.worker_id not in self.workers:
+                if job.state in ("error", "cancelled") or worker.worker_id not in self.workers:
                     if job_id in worker.queued_job_ids:
                         worker.queued_job_ids.remove(job_id)
+                    self._refresh_queue_positions(worker)
+                    self.broadcast_nodes()
                     continue
 
                 worker.active_job_id = job_id
                 worker.state = "busy_job"
                 worker.state_reason = f"正在渲染 {job.recipe_name}"
                 job.state = "running"
+                job.queue_position = 0
                 job.started_at = time.time()
                 job.stage = f"已派发到 {worker.name}，加载模型…"
+                self._refresh_queue_positions(worker)
                 self.broadcast_nodes()
                 self.broadcast_sse("job", job.to_public())
 
@@ -336,7 +372,7 @@ class ComfyPartyHub:
                     except Exception:
                         pass
                 except Exception as exc:
-                    if job.state != "done":
+                    if job.state not in ("done", "cancelled"):
                         job.state = "error"
                         job.error = f"派发任务失败：{exc}"
                         job.finished_at = time.time()
@@ -347,6 +383,7 @@ class ComfyPartyHub:
                     if worker.state == "busy_job":
                         worker.state = "idle"
                         worker.state_reason = ""
+                    self._refresh_queue_positions(worker)
                     self.broadcast_sse("job", job.to_public())
                     self.broadcast_nodes()
         except asyncio.CancelledError:
@@ -358,6 +395,13 @@ class ComfyPartyHub:
         action: str,
         payload: dict[str, Any],
     ) -> dict[str, Any]:
+        # Wait politely if the target GPU is currently rendering an image to avoid VRAM collision
+        wait_start = time.time()
+        while worker.active_job_id is not None and worker.worker_id in self.workers:
+            if time.time() - wait_start > 90:
+                raise web.HTTPGatewayTimeout(text="目标节点正在连续出图，等待扩写超时，请稍后再试")
+            await asyncio.sleep(1.5)
+
         req_id = "llm_" + secrets.token_hex(6)
         fut: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         self.llm_waiters[req_id] = fut
@@ -478,7 +522,6 @@ document.getElementById('go').onclick = async () => {{
     async def handle_bootstrap(self, request: web.Request) -> web.Response:
         user = await self._require_user(request)
         workers = [w.public_summary(viewer=user) for w in self.workers.values()]
-        # Collect which recipes have at least one online node
         online_recipe_counts: dict[str, int] = {}
         for w in self.workers.values():
             for rm in w.recipes:
@@ -525,9 +568,7 @@ document.getElementById('go').onclick = async () => {{
     async def handle_nodes(self, request: web.Request) -> web.Response:
         user = await self._require_user(request)
         return web.json_response(
-            {
-                "workers": [w.public_summary(viewer=user) for w in self.workers.values()],
-            }
+            {"workers": [w.public_summary(viewer=user) for w in self.workers.values()]}
         )
 
     async def handle_node_control(self, request: web.Request) -> web.Response:
@@ -569,10 +610,14 @@ document.getElementById('go').onclick = async () => {{
         preferred_wid = str(body.get("worker_id") or "auto")
         llm_model = str(body.get("ollama_model") or "").strip()
 
-        worker, _, err = self.pick_worker(recipe_id if preferred_wid != "auto" else "", preferred_wid, require_ollama=True)
+        worker, _, err = self.pick_worker(
+            recipe_id if preferred_wid != "auto" else "",
+            preferred_wid,
+            require_ollama=True,
+            allow_queue=True,
+        )
         if not worker:
-            # If user picked a specific recipe and auto mode, try matching recipe first then any ollama node
-            worker, _, err = self.pick_worker("", "auto", require_ollama=True)
+            worker, _, err = self.pick_worker("", "auto", require_ollama=True, allow_queue=True)
             if not worker:
                 return web.json_response({"error": err or "当前没有开启本地 Ollama 扩写的在线节点"}, status=503)
 
@@ -637,9 +682,9 @@ document.getElementById('go').onclick = async () => {{
             return web.json_response({"error": "内容为空"}, status=400)
         target = "en" if body.get("target") == "en" else "zh"
         preferred_wid = str(body.get("worker_id") or "auto")
-        worker, _, err = self.pick_worker("", preferred_wid, require_ollama=True)
+        worker, _, err = self.pick_worker("", preferred_wid, require_ollama=True, allow_queue=True)
         if not worker:
-            worker, _, err = self.pick_worker("", "auto", require_ollama=True)
+            worker, _, err = self.pick_worker("", "auto", require_ollama=True, allow_queue=True)
             if not worker:
                 return web.json_response({"error": err or "没有可用的 Ollama 节点"}, status=503)
 
@@ -674,15 +719,25 @@ document.getElementById('go').onclick = async () => {{
         preferred_wid = str(body.get("worker_id") or "auto").strip()
         is_public = bool(body.get("is_public", True))
 
-        worker, wmatch, err = self.pick_worker(recipe_id, preferred_wid, require_ollama=False)
+        worker, wmatch, err = self.pick_worker(recipe_id, preferred_wid, require_ollama=False, allow_queue=True)
         if not worker or not wmatch:
             return web.json_response({"error": err or "没有可用的匹配节点"}, status=503)
 
         job_id = f"cp_{int(time.time())}_{secrets.token_hex(4)}"
         try:
-            workflow, meta = build_safe_workflow(recipe_id, wmatch, worker.inventory, body, job_id)
+            workflow, meta = build_safe_workflow(
+                recipe_id, wmatch, worker.inventory, body, job_id, max_loras=worker.max_loras
+            )
         except Exception as exc:
             return web.json_response({"error": str(exc)}, status=400)
+
+        ahead = len(worker.queued_job_ids)
+        if worker.state == "busy_owner":
+            init_stage = f"已入队排队（前方 {ahead} 单 · 节点主人用卡中，空闲后自动开画）"
+        elif ahead > 0 or worker.active_job_id:
+            init_stage = f"已入队排队（前方 {ahead} 单，按顺序自动出图）"
+        else:
+            init_stage = f"已进入 {worker.name}，准备开始渲染…"
 
         job = RenderJob(
             job_id=job_id,
@@ -696,11 +751,13 @@ document.getElementById('go').onclick = async () => {{
             workflow=workflow,
             meta=meta,
             is_public=is_public,
-            stage=f"已进入 {worker.name} 队列（前方 {len(worker.queued_job_ids)} 单）",
+            queue_position=ahead,
+            stage=init_stage,
         )
         self.jobs[job_id] = job
         worker.queued_job_ids.append(job_id)
         await worker.queue.put(job_id)
+        self._refresh_queue_positions(worker)
         self.broadcast_nodes()
         self.broadcast_sse("job", job.to_public())
         return web.json_response({"ok": True, "job": job.to_public()})
@@ -712,6 +769,39 @@ document.getElementById('go').onclick = async () => {{
         if not job:
             return web.json_response({"error": "任务不存在或已过期"}, status=404)
         return web.json_response(job.to_public())
+
+    async def handle_job_cancel(self, request: web.Request) -> web.Response:
+        user = await self._require_user(request)
+        jid = request.match_info["job_id"]
+        job = self.jobs.get(jid)
+        if not job:
+            return web.json_response({"error": "任务不存在"}, status=404)
+        if not (user.is_admin or job.user_id == user.user_id):
+            return web.json_response({"error": "仅任务本人或管理员可取消"}, status=403)
+        if job.state in ("done", "error", "cancelled"):
+            return web.json_response({"ok": True, "job": job.to_public()})
+
+        was_running = job.state == "running"
+        job.state = "cancelled"
+        job.stage = "已由用户取消"
+        job.error = "已取消排队"
+        job.finished_at = time.time()
+        job.done_event.set()
+
+        w = self.workers.get(job.worker_id)
+        if w:
+            if jid in w.queued_job_ids:
+                w.queued_job_ids.remove(jid)
+            if was_running:
+                try:
+                    await w.ws.send_json({"type": "job_cancel", "job_id": jid})
+                except Exception:
+                    pass
+            self._refresh_queue_positions(w)
+            self.broadcast_nodes()
+
+        self.broadcast_sse("job", job.to_public())
+        return web.json_response({"ok": True, "job": job.to_public()})
 
     async def handle_events_sse(self, request: web.Request) -> web.StreamResponse:
         user = await self._require_user(request)
@@ -839,7 +929,6 @@ document.getElementById('go').onclick = async () => {{
         ok = self.db.revoke_worker_key(kid, user.user_id, is_admin=user.is_admin)
         if not ok:
             return web.json_response({"error": "无权吊销或密钥不存在"}, status=403)
-        # Disconnect any active worker using this key
         for wid, w in list(self.workers.items()):
             if w.key_id == kid:
                 try:
@@ -888,7 +977,6 @@ document.getElementById('go').onclick = async () => {{
                 owner_name = str(hello.get("owner_name") or "站长")[:24]
                 default_name = str(hello.get("name") or "共享节点")[:32]
             elif self.auth.mode == "none" and not STATIC_WORKER_SECRET:
-                # Open local dev mode allows keyless worker connection for effortless local testing
                 key_id = ""
                 owner_id = "local-owner"
                 owner_name = str(hello.get("owner_name") or "本地主人")[:24]
@@ -900,9 +988,12 @@ document.getElementById('go').onclick = async () => {{
 
             wid = "node_" + secrets.token_hex(5)
             node_name = str(hello.get("name") or default_name).strip()[:36] or default_name
+            vram_total = float(hello.get("vram_total_gb") or 0)
+            req_max_loras = int(hello.get("max_loras") or 0)
+            max_loras = max(0, min(6, req_max_loras)) if req_max_loras > 0 else recommended_max_loras(vram_total)
             inv = hello.get("inventory") or {}
             allowed_recipes = list(hello.get("allowed_recipes") or [])
-            matched_recipes = match_inventory(inv, allowed_recipes)
+            matched_recipes = match_inventory(inv, allowed_recipes, max_loras=max_loras)
 
             worker = ConnectedWorker(
                 worker_id=wid,
@@ -912,12 +1003,13 @@ document.getElementById('go').onclick = async () => {{
                 name=node_name,
                 ws=ws,
                 gpu_name=str(hello.get("gpu_name") or "GPU")[:60],
-                vram_total_gb=float(hello.get("vram_total_gb") or 0),
+                vram_total_gb=vram_total,
                 vram_free_gb=float(hello.get("vram_free_gb") or 0),
                 gpu_util_pct=hello.get("gpu_util_pct"),
                 comfy_version=str(hello.get("comfy_version") or ""),
                 allow_nsfw=bool(hello.get("allow_nsfw", False)),
                 owner_guard=bool(hello.get("owner_guard", True)),
+                max_loras=max_loras,
                 state=str(hello.get("state") or "idle"),
                 state_reason=str(hello.get("state_reason") or ""),
                 inventory=inv,
@@ -933,12 +1025,13 @@ document.getElementById('go').onclick = async () => {{
                 {
                     "type": "welcome",
                     "worker_id": wid,
+                    "max_loras": max_loras,
                     "matched_recipes": [r["recipe_id"] for r in matched_recipes],
-                    "message": f"已接入 {SITE_TITLE}，自动点亮 {len(matched_recipes)} 套模型配方",
+                    "message": f"已接入 {SITE_TITLE}，自动点亮 {len(matched_recipes)} 套模型配方（LoRA 上限 {max_loras} 个）",
                 }
             )
             print(
-                f"[Hub] Worker connected: {node_name} ({wid}) GPU={worker.gpu_name} "
+                f"[Hub] Worker connected: {node_name} ({wid}) GPU={worker.gpu_name} max_loras={max_loras} "
                 f"recipes={[r['recipe_id'] for r in matched_recipes]} ollama={len(worker.ollama_models)}",
                 flush=True,
             )
@@ -959,10 +1052,9 @@ document.getElementById('go').onclick = async () => {{
                 self.workers.pop(worker.worker_id, None)
                 if worker.runner_task:
                     worker.runner_task.cancel()
-                # Fail any active/queued jobs on this disconnected worker
                 for jid in list(set(([worker.active_job_id] if worker.active_job_id else []) + worker.queued_job_ids)):
                     j = self.jobs.get(jid)
-                    if j and j.state not in ("done", "error"):
+                    if j and j.state not in ("done", "error", "cancelled"):
                         j.state = "error"
                         j.error = f"节点「{worker.name}」中途离线，任务已中断"
                         j.finished_at = time.time()
@@ -994,13 +1086,13 @@ document.getElementById('go').onclick = async () => {{
                 worker.ollama_models = data["ollama_models"]
             if "inventory" in data and isinstance(data["inventory"], dict):
                 worker.inventory = data["inventory"]
-                worker.recipes = match_inventory(worker.inventory, worker.allowed_recipes)
+                worker.recipes = match_inventory(worker.inventory, worker.allowed_recipes, max_loras=worker.max_loras)
             self.broadcast_nodes()
             return
 
         if mtype == "job_progress":
             job = self.jobs.get(str(data.get("job_id") or ""))
-            if not job:
+            if not job or job.state == "cancelled":
                 return
             job.stage = str(data.get("stage") or job.stage)
             if "step" in data:
@@ -1014,10 +1106,9 @@ document.getElementById('go').onclick = async () => {{
 
         if mtype == "job_result":
             job = self.jobs.get(str(data.get("job_id") or ""))
-            if not job:
+            if not job or job.state == "cancelled":
                 return
             if data.get("ok"):
-                # Fallback inline base64 images if Worker didn't HTTP-upload
                 for idx, b64 in enumerate(data.get("images_b64") or [], 1):
                     raw = base64.b64decode(b64)
                     fname = f"{job.job_id}_{len(job.images) + idx}.png"
@@ -1093,6 +1184,7 @@ def create_app() -> web.Application:
         app.router.add_post(f"{p}/api/translate", hub.handle_translate)
         app.router.add_post(f"{p}/api/generate", hub.handle_generate)
         app.router.add_get(f"{p}/api/jobs/{{job_id}}", hub.handle_job_status)
+        app.router.add_post(f"{p}/api/jobs/{{job_id}}/cancel", hub.handle_job_cancel)
         app.router.add_get(f"{p}/api/events", hub.handle_events_sse)
         app.router.add_post(f"{p}/api/worker/upload/{{job_id}}", hub.handle_worker_upload)
         app.router.add_get(f"{p}/api/images/{{filename}}", hub.handle_get_image)

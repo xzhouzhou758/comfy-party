@@ -1,25 +1,29 @@
 #!/usr/bin/env python3
-"""ComfyParty Worker — Zero-dependency cross-platform GPU & Ollama contributor client.
+"""ComfyParty Worker — Zero-dependency cross-platform GPU & Ollama contributor client
+with built-in local agy-ui Web Dashboard (http://127.0.0.1:18289/).
 
 Requirements: Python 3.9+ standard library ONLY (no pip install needed!).
 Features:
+  - Built-in local Web Control Panel (http://127.0.0.1:18289/): one-click Online/Offline,
+    Pause/Resume, recipe checkboxes, private LoRA exclusion preview & live logs
   - Outbound ws:// / wss:// connection to ComfyParty Hub (no public IP / port forwarding needed)
   - Auto-discovers existing ComfyUI models, CLIPs, VAEs, LoRAs & local Ollama LLMs
-  - Local strict SAFE_NODE_WHITELIST verification (rejects arbitrary/unsafe workflow nodes)
-  - Owner-first GPU priority (yields automatically if owner runs local ComfyUI or games on GPU)
-  - Streams real-time sampling step progress & uploads finished PNGs back to Hub
-  - Optional `--check-models` report for contributors who want to see missing starter models
+  - Local strict SAFE_NODE_WHITELIST verification + VRAM-aware max_loras hardware cap
+  - Privacy filtering (--exclude-loras / --exclude-unets) at scan time & execution time
+  - Owner-first GPU priority (ComfyUI queue + true external VRAM/GPU guard, ignores ComfyUI's own idle cache)
 
 Quick start:
-  python comfy_worker.py --hub http://127.0.0.1:18288 --name "4070Ti-主力卡"
-  python comfy_worker.py --hub https://your-domain/draw --key cpw_xxx --name "4070Ti-主力卡"
+  python comfy_worker.py                        # Opens local control panel at http://127.0.0.1:18289/
+  python comfy_worker.py --config worker.local.json --auto-online
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+import collections
 import hashlib
+import http.server
 import json
 import os
 import re
@@ -34,6 +38,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import webbrowser
 from pathlib import Path
 from typing import Any, Optional
 
@@ -95,10 +100,10 @@ PROBE_NODES = [
     "easy cleanGpuUsed",
 ]
 
-MODEL_CHECK_HINTS = [
-    ("moss_2d", "MOSS 二次元 2.5D", [r"moss"], "moss_image", [r"qwen3\.5|qwen3_5"], [r"flux2[-_]?vae"], "PornMaster_Moss_SFT_Turbo_V2 + qwen3.5_9b + flux2-vae"),
-    ("moss_real", "MOSS 胶片写实", [r"moody[-_]?moss|moss"], "moss_image", [r"qwen3\.5|qwen3_5"], [r"flux2[-_]?vae"], "Moody-Moss-Mix-V6 + qwen3.5_9b + flux2-vae"),
-    ("krea2", "Krea2 写实人像", [r"krea"], "krea2", [r"qwen3vl|qwen3[-_]?vl"], [r"qwen_image.*vae"], "krea2_raw / Moody-Krea-Mix + qwen3vl_4b + qwen_image_vae"),
+RECIPE_PROBES = [
+    ("moss_2d", "MOSS 二次元 2.5D", [r"pornmaster.*moss", r"moss.*sft", r"moss"], "moss_image", [r"qwen3\.5|qwen3_5"], [r"flux2[-_]?vae"], "PornMaster_Moss_SFT_Turbo_V2 + qwen3.5_9b + flux2-vae"),
+    ("moss_real", "MOSS 胶片写实", [r"moody[-_]?moss", r"moss"], "moss_image", [r"qwen3\.5|qwen3_5"], [r"flux2[-_]?vae"], "Moody-Moss-Mix-V6 + qwen3.5_9b + flux2-vae"),
+    ("krea2", "Krea2 写实人像", [r"moody[-_]?krea", r"krea2", r"krea"], "krea2", [r"qwen3vl|qwen3[-_]?vl"], [r"qwen_image.*vae"], "krea2_raw / Moody-Krea-Mix + qwen3vl_4b + qwen_image_vae"),
     ("z_image", "Z-Image 极速出图", [r"z[-_]?image|moody[-_]?(real|desire|amateur|vivid|pro|wild)"], "lumina2", [r"qwen_3_4b|qwen3[-_]?4b|qwen_3_8b"], [r"(^|[/\\])ae\.safetensors$"], "z_image_turbo / Moody-Real + qwen_3_4b + ae.safetensors"),
     ("qwen_image", "Qwen-Image 2512", [r"qwen[-_]?image"], "qwen_image", [r"qwen_2\.5_vl|qwen2\.5.*vl"], [r"qwen_image.*vae"], "qwen_image_2512 + qwen_2.5_vl_7b + qwen_image_vae"),
     ("flux2_klein", "Flux.2 Klein 9B", [r"flux[-_.]?2[-_]?klein|klein[-_]?9b"], "flux2", [r"qwen_3_8b|qwen_3_4b"], [r"flux2[-_]?vae"], "flux-2-klein-9b + qwen_3_8b + flux2-vae"),
@@ -121,6 +126,7 @@ class MiniWSClient:
         self.sock: Optional[socket.socket] = None
         self._send_lock = threading.Lock()
         self.closed = False
+        self._buf = bytearray()
 
     def connect(self) -> None:
         parsed = urllib.parse.urlparse(self.url)
@@ -148,7 +154,7 @@ class MiniWSClient:
             f"Connection: Upgrade\r\n"
             f"Sec-WebSocket-Key: {ws_key}\r\n"
             f"Sec-WebSocket-Version: 13\r\n"
-            f"User-Agent: ComfyParty-Worker/0.1\r\n\r\n"
+            f"User-Agent: ComfyParty-Worker/0.2\r\n\r\n"
         )
         raw_sock.sendall(req.encode("ascii"))
 
@@ -250,16 +256,16 @@ class MiniWSClient:
             if masked:
                 payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
 
-            if opcode == 0x8:  # CLOSE
+            if opcode == 0x8:
                 self.closed = True
                 return 0x8, payload
-            if opcode == 0x9:  # PING
+            if opcode == 0x9:
                 try:
                     self.send_pong(payload)
                 except Exception:
                     pass
                 continue
-            if opcode == 0xA:  # PONG
+            if opcode == 0xA:
                 continue
 
             if opcode != 0x0:
@@ -291,7 +297,6 @@ def _http_json(url: str, data: Any = None, timeout: float = 10.0, headers: Optio
     if raw is not None:
         hdrs.setdefault("Content-Type", "application/json")
     req = urllib.request.Request(url, data=raw, headers=hdrs, method="POST" if raw is not None else "GET")
-    # Never route localhost calls through system HTTP proxies
     parsed = urllib.parse.urlparse(url)
     opener = (
         urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -321,11 +326,38 @@ def _clean_llm_output(text: str) -> str:
     return text.strip().strip('"').strip("'").strip()
 
 
+def _filter_excluded(items: list[str], patterns: list[str]) -> list[str]:
+    if not patterns:
+        return items
+    compiled = []
+    for pat in patterns:
+        p = pat.strip()
+        if not p:
+            continue
+        try:
+            compiled.append(re.compile(p, re.I))
+        except re.error:
+            compiled.append(re.compile(re.escape(p), re.I))
+    if not compiled:
+        return items
+    return [x for x in items if not any(rx.search(x) for rx in compiled)]
+
+
+def _recommended_max_loras(vram_total_gb: float) -> int:
+    if vram_total_gb <= 0:
+        return 3
+    if vram_total_gb < 10.0:
+        return 2
+    if vram_total_gb < 16.0:
+        return 4
+    return 6
+
+
 def probe_nvidia_smi() -> Optional[dict[str, Any]]:
     try:
         kwargs: dict[str, Any] = {"capture_output": True, "text": True, "timeout": 3}
         if os.name == "nt":
-            kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
+            kwargs["creationflags"] = 0x08000000
         p = subprocess.run(
             ["nvidia-smi", "--query-gpu=utilization.gpu,memory.free,memory.total", "--format=csv,noheader,nounits"],
             **kwargs,
@@ -345,20 +377,40 @@ def probe_nvidia_smi() -> Optional[dict[str, Any]]:
         return None
 
 
-def probe_comfyui(comfy_url: str) -> dict[str, Any]:
-    stats = _http_json(f"{comfy_url}/system_stats", timeout=6)
-    comfy_ver = (stats.get("system") or {}).get("comfyui_version", "")
-    devs = stats.get("devices") or []
-    gpu_name = "GPU"
-    vram_total_gb = 0.0
-    vram_free_gb = 0.0
-    if devs:
-        raw_name = str(devs[0].get("name") or "GPU")
-        cleaned_gpu = re.sub(r"^cuda:\d+\s*", "", raw_name, flags=re.I)
-        cleaned_gpu = cleaned_gpu.split(" : ")[0].strip()
-        gpu_name = cleaned_gpu or raw_name
-        vram_total_gb = round(float(devs[0].get("vram_total", 0)) / (1024**3), 1)
-        vram_free_gb = round(float(devs[0].get("vram_free", 0)) / (1024**3), 1)
+def probe_comfy_vram(comfy_url: str) -> Optional[dict[str, Any]]:
+    """Query ComfyUI /system_stats to compute effective free VRAM (excluding ComfyUI's own idle model cache)."""
+    try:
+        stats = _http_json(f"{comfy_url}/system_stats", timeout=4)
+        devs = stats.get("devices") or []
+        if not devs:
+            return None
+        d0 = devs[0]
+        raw_name = str(d0.get("name") or "GPU")
+        cleaned = re.sub(r"^cuda:\d+\s*", "", raw_name, flags=re.I).split(" : ")[0].strip()
+        total = float(d0.get("vram_total", 0)) / (1024**3)
+        raw_free = float(d0.get("vram_free", 0)) / (1024**3)
+        torch_cached = float(d0.get("torch_vram_total", 0)) / (1024**3)
+        eff_free = min(total, raw_free + torch_cached)
+        return {
+            "comfy_version": (stats.get("system") or {}).get("comfyui_version", ""),
+            "gpu_name": cleaned or raw_name,
+            "vram_total_gb": round(total, 1),
+            "vram_raw_free_gb": round(raw_free, 2),
+            "vram_free_gb": round(eff_free, 1),
+            "torch_cached_gb": round(torch_cached, 2),
+        }
+    except Exception:
+        return None
+
+
+def probe_comfyui(
+    comfy_url: str,
+    exclude_loras: Optional[list[str]] = None,
+    exclude_unets: Optional[list[str]] = None,
+) -> dict[str, Any]:
+    vinfo = probe_comfy_vram(comfy_url)
+    if not vinfo:
+        raise RuntimeError(f"无法连接本机 ComfyUI ({comfy_url})，请确认 ComfyUI 已启动")
 
     inventory: dict[str, Any] = {
         "checkpoints": [],
@@ -392,13 +444,57 @@ def probe_comfyui(comfy_url: str) -> dict[str, Any]:
         except Exception:
             continue
 
+    excluded_loras_list: list[str] = []
+    if exclude_loras:
+        kept = _filter_excluded(inventory["loras"], exclude_loras)
+        kept_set = set(kept)
+        excluded_loras_list = [x for x in inventory["loras"] if x not in kept_set]
+        inventory["loras"] = kept
+
+    excluded_unets_count = 0
+    if exclude_unets:
+        before = len(inventory["unets"]) + len(inventory["checkpoints"])
+        inventory["unets"] = _filter_excluded(inventory["unets"], exclude_unets)
+        inventory["checkpoints"] = _filter_excluded(inventory["checkpoints"], exclude_unets)
+        excluded_unets_count = before - (len(inventory["unets"]) + len(inventory["checkpoints"]))
+
     return {
-        "comfy_version": comfy_ver,
-        "gpu_name": gpu_name,
-        "vram_total_gb": vram_total_gb,
-        "vram_free_gb": vram_free_gb,
+        **vinfo,
+        "excluded_count": len(excluded_loras_list) + excluded_unets_count,
+        "excluded_loras": excluded_loras_list,
         "inventory": inventory,
     }
+
+
+def summarize_local_recipes(inv: dict[str, Any]) -> list[dict[str, Any]]:
+    clip_types = set(inv.get("clip_types") or [])
+    out = []
+    for rid, name, u_pats, ctype, c_pats, v_pats, hint in RECIPE_PROBES:
+        u_hit = [x for x in (inv.get("unets") or []) if any(re.search(p, x, re.I) for p in u_pats)]
+        c_hit = [x for x in (inv.get("clips") or []) if any(re.search(p, x, re.I) for p in c_pats)]
+        v_hit = [x for x in (inv.get("vaes") or []) if any(re.search(p, x, re.I) for p in v_pats)]
+        ct_ok = (ctype in clip_types) if clip_types else True
+        ready = bool(u_hit and c_hit and v_hit and ct_ok)
+        missing = []
+        if not ct_ok:
+            missing.append(f"CLIP类型 {ctype}")
+        if not u_hit:
+            missing.append("UNET")
+        if not c_hit:
+            missing.append("CLIP")
+        if not v_hit:
+            missing.append("VAE")
+        out.append({"id": rid, "name": name, "ready": ready, "model_count": len(u_hit), "missing": missing, "hint": hint})
+    ckpts = inv.get("checkpoints") or []
+    out.append({
+        "id": "sdxl",
+        "name": "SDXL / Illustrious",
+        "ready": len(ckpts) > 0,
+        "model_count": len(ckpts),
+        "missing": [] if ckpts else ["Checkpoint"],
+        "hint": "任意 SDXL / Illustrious .safetensors",
+    })
+    return out
 
 
 def probe_ollama(ollama_url: str) -> list[dict[str, Any]]:
@@ -419,73 +515,36 @@ def print_model_check_report(comfy_url: str, ollama_url: str) -> None:
     print(f"正在扫描本机 ComfyUI ({comfy_url}) ...")
     info = probe_comfyui(comfy_url)
     inv = info["inventory"]
-    print(f"GPU: {info['gpu_name']} ({info['vram_total_gb']} GB) | ComfyUI {info['comfy_version']}")
+    print(f"GPU: {info['gpu_name']} (有效可用 {info['vram_free_gb']} / {info['vram_total_gb']} GB) | ComfyUI {info['comfy_version']}")
     print(
         f"已扫描: Checkpoints={len(inv['checkpoints'])}, UNETs={len(inv['unets'])}, "
         f"CLIPs={len(inv['clips'])}, VAEs={len(inv['vaes'])}, LoRAs={len(inv['loras'])}\n"
     )
-    clip_types = set(inv["clip_types"])
-    for rid, name, u_pats, ctype, c_pats, v_pats, hint in MODEL_CHECK_HINTS:
-        u_hit = [x for x in inv["unets"] if any(re.search(p, x, re.I) for p in u_pats)]
-        c_hit = [x for x in inv["clips"] if any(re.search(p, x, re.I) for p in c_pats)]
-        v_hit = [x for x in inv["vaes"] if any(re.search(p, x, re.I) for p in v_pats)]
-        ct_ok = (ctype in clip_types) if clip_types else True
-        if u_hit and c_hit and v_hit and ct_ok:
-            print(f"  [OK]   {name:18s} ({rid}) -> 已就绪！匹配 {len(u_hit)} 个底模（默认: {u_hit[0]}）")
+    for r in summarize_local_recipes(inv):
+        if r["ready"]:
+            print(f"  [OK]   {r['name']:18s} ({r['id']}) -> 已就绪！匹配 {r['model_count']} 个底模")
         else:
-            missing = []
-            if not ct_ok:
-                missing.append(f"ComfyUI不支持clip类型 {ctype}")
-            if not u_hit:
-                missing.append("UNET底模")
-            if not c_hit:
-                missing.append("CLIP编码器")
-            if not v_hit:
-                missing.append("VAE")
-            print(f"  [MISS] {name:18s} ({rid}) -> 缺: {', '.join(missing)} | 参考: {hint}")
-
-    if inv["checkpoints"]:
-        print(f"  [OK]   {'SDXL / Illustrious':18s} (sdxl) -> 已就绪！匹配 {len(inv['checkpoints'])} 个 Checkpoint")
-    else:
-        print(f"  [MISS] {'SDXL / Illustrious':18s} (sdxl) -> 缺: Checkpoint (models/checkpoints/*.safetensors)")
-
+            print(f"  [MISS] {r['name']:18s} ({r['id']}) -> 缺: {', '.join(r['missing'])} | 参考: {r['hint']}")
     oll = probe_ollama(ollama_url)
     print(f"\n本地 Ollama ({ollama_url}): {'已就绪 ' + str([m['name'] for m in oll]) if oll else '未检测到（不影响纯生图共享）'}")
 
 
 # ==============================================================================
-# 4. Worker Agent Core
+# 4. Worker Agent Core (Supports Live Online / Offline Toggling!)
 # ==============================================================================
 class ComfyPartyWorker:
-    def __init__(self, cfg: dict[str, Any]) -> None:
-        self.hub_http = cfg["hub"].rstrip("/")
-        if self.hub_http.startswith("ws://"):
-            self.hub_ws = self.hub_http
-            self.hub_http = "http://" + self.hub_http[5:]
-        elif self.hub_http.startswith("wss://"):
-            self.hub_ws = self.hub_http
-            self.hub_http = "https://" + self.hub_http[6:]
-        elif self.hub_http.startswith("https://"):
-            self.hub_ws = "wss://" + self.hub_http[8:]
-        elif self.hub_http.startswith("http://"):
-            self.hub_ws = "ws://" + self.hub_http[7:]
-        else:
-            self.hub_http = "http://" + self.hub_http
-            self.hub_ws = "ws://" + cfg["hub"].rstrip("/")
-
-        if not self.hub_ws.endswith("/ws/worker"):
-            self.hub_ws = self.hub_ws + "/ws/worker"
-
-        self.worker_key = str(cfg.get("key") or "")
-        self.name = str(cfg.get("name") or socket.gethostname())
-        self.owner_name = str(cfg.get("owner_name") or "")
-        self.comfy_url = str(cfg.get("comfy_url") or "http://127.0.0.1:8188").rstrip("/")
-        self.ollama_url = "" if cfg.get("no_ollama") else str(cfg.get("ollama_url") or "http://127.0.0.1:11434").rstrip("/")
-        self.allow_nsfw = bool(cfg.get("allow_nsfw", False))
-        self.owner_guard = bool(cfg.get("owner_guard", True))
-        self.max_gpu_util = int(cfg.get("max_gpu_util", 65))
-        self.min_free_vram_gb = float(cfg.get("min_free_vram_gb", 2.5))
-        self.allowed_recipes = [x.strip() for x in (cfg.get("allowed_recipes") or []) if x.strip()]
+    def __init__(self, cfg: dict[str, Any], config_path: Optional[Path] = None) -> None:
+        self.config_path = config_path or (Path(__file__).resolve().parent / "worker.local.json")
+        self.logs: collections.deque[str] = collections.deque(maxlen=80)
+        self._lock = threading.Lock()
+        self.online_desired = False
+        self.connected = False
+        self.conn_status = "offline"  # offline | connecting | online | error
+        self.last_error = ""
+        self.jobs_completed = 0
+        self.matched_recipes: list[str] = []
+        self.local_recipe_status: list[dict[str, Any]] = []
+        self.excluded_loras_list: list[str] = []
 
         self.paused = False
         self.busy_job = False
@@ -493,28 +552,125 @@ class ComfyPartyWorker:
         self.last_our_llm_ts = 0.0
         self.our_prompt_ids: set[str] = set()
         self.inventory: dict[str, Any] = {}
-        self.gpu_name = "GPU"
+        self.gpu_name = "未扫描"
         self.vram_total_gb = 0.0
         self.vram_free_gb = 0.0
+        self.gpu_util_pct: Optional[int] = None
         self.comfy_version = ""
+        self.comfy_ok = False
         self.ollama_models: list[dict[str, Any]] = []
         self.ws: Optional[MiniWSClient] = None
-        self.stop_event = threading.Event()
         self.cancel_job_id: Optional[str] = None
+        self._session_stop = threading.Event()
+        self._session_thread: Optional[threading.Thread] = None
+
+        self.apply_config(cfg)
+
+    def log(self, msg: str) -> None:
+        ts = time.strftime("%H:%M:%S")
+        line = f"[{ts}] {msg}"
+        self.logs.append(line)
+        print(line, flush=True)
+
+    def apply_config(self, cfg: dict[str, Any]) -> None:
+        raw_hub = str(cfg.get("hub") or "http://127.0.0.1:18288").strip().rstrip("/")
+        self.hub_raw = raw_hub
+        if raw_hub.startswith("ws://"):
+            self.hub_ws = raw_hub
+            self.hub_http = "http://" + raw_hub[5:]
+        elif raw_hub.startswith("wss://"):
+            self.hub_ws = raw_hub
+            self.hub_http = "https://" + raw_hub[6:]
+        elif raw_hub.startswith("https://"):
+            self.hub_http = raw_hub
+            self.hub_ws = "wss://" + raw_hub[8:]
+        elif raw_hub.startswith("http://"):
+            self.hub_http = raw_hub
+            self.hub_ws = "ws://" + raw_hub[7:]
+        else:
+            self.hub_http = "http://" + raw_hub
+            self.hub_ws = "ws://" + raw_hub
+        if not self.hub_ws.endswith("/ws/worker"):
+            self.hub_ws = self.hub_ws + "/ws/worker"
+
+        self.worker_key = str(cfg.get("key") or "").strip()
+        self.name = str(cfg.get("name") or socket.gethostname()).strip() or socket.gethostname()
+        self.owner_name = str(cfg.get("owner_name") or "").strip()
+        self.comfy_url = str(cfg.get("comfy_url") or "http://127.0.0.1:8188").strip().rstrip("/")
+        self.no_ollama = bool(cfg.get("no_ollama", False))
+        self.ollama_url_cfg = str(cfg.get("ollama_url") or "http://127.0.0.1:11434").strip().rstrip("/")
+        self.ollama_url = "" if self.no_ollama else self.ollama_url_cfg
+        self.allow_nsfw = bool(cfg.get("allow_nsfw", False))
+        self.owner_guard = bool(cfg.get("owner_guard", True))
+        self.max_gpu_util = max(20, min(100, int(cfg.get("max_gpu_util", 65) or 65)))
+        self.min_free_vram_gb = max(0.5, min(20.0, float(cfg.get("min_free_vram_gb", 2.5) or 2.5)))
+        self.max_loras_override = max(0, min(6, int(cfg.get("max_loras", 0) or 0)))
+        self.max_loras = self.max_loras_override or _recommended_max_loras(self.vram_total_gb)
+        self.allowed_recipes = [str(x).strip() for x in (cfg.get("allowed_recipes") or []) if str(x).strip()]
+        self.exclude_loras = [str(x).strip() for x in (cfg.get("exclude_loras") or []) if str(x).strip()]
+        self.exclude_unets = [str(x).strip() for x in (cfg.get("exclude_unets") or []) if str(x).strip()]
+        self.excluded_count = 0
+
+    def export_config(self) -> dict[str, Any]:
+        return {
+            "hub": self.hub_raw,
+            "key": self.worker_key,
+            "name": self.name,
+            "comfy_url": self.comfy_url,
+            "ollama_url": self.ollama_url_cfg,
+            "no_ollama": self.no_ollama,
+            "allow_nsfw": self.allow_nsfw,
+            "owner_guard": self.owner_guard,
+            "max_gpu_util": self.max_gpu_util,
+            "min_free_vram_gb": self.min_free_vram_gb,
+            "max_loras": self.max_loras_override,
+            "allowed_recipes": self.allowed_recipes,
+            "exclude_loras": self.exclude_loras,
+            "exclude_unets": self.exclude_unets,
+        }
+
+    def save_config(self) -> None:
+        self.config_path.parent.mkdir(parents=True, exist_ok=True)
+        self.config_path.write_text(
+            json.dumps(self.export_config(), ensure_ascii=False, indent=2), encoding="utf-8"
+        )
 
     def refresh_capabilities(self) -> None:
-        info = probe_comfyui(self.comfy_url)
-        self.comfy_version = info["comfy_version"]
-        self.gpu_name = info["gpu_name"]
-        self.vram_total_gb = info["vram_total_gb"]
-        self.vram_free_gb = info["vram_free_gb"]
-        self.inventory = info["inventory"]
+        try:
+            info = probe_comfyui(self.comfy_url, exclude_loras=self.exclude_loras, exclude_unets=self.exclude_unets)
+            self.comfy_ok = True
+            self.comfy_version = info["comfy_version"]
+            self.gpu_name = info["gpu_name"]
+            self.vram_total_gb = info["vram_total_gb"]
+            self.vram_free_gb = info["vram_free_gb"]
+            self.excluded_count = int(info.get("excluded_count", 0))
+            self.excluded_loras_list = list(info.get("excluded_loras") or [])
+            self.max_loras = (
+                self.max_loras_override if self.max_loras_override > 0 else _recommended_max_loras(self.vram_total_gb)
+            )
+            self.inventory = info["inventory"]
+            self.local_recipe_status = summarize_local_recipes(self.inventory)
+        except Exception as exc:
+            self.comfy_ok = False
+            raise exc
         self.ollama_models = probe_ollama(self.ollama_url)
 
     def check_owner_busy(self) -> tuple[bool, str, Optional[int]]:
+        nv = probe_nvidia_smi()
+        util = nv["gpu_util_pct"] if nv else None
+        self.gpu_util_pct = util
+
+        # Compute true effective free VRAM (ComfyUI's own idle model cache is NOT an external app!)
+        vinfo = probe_comfy_vram(self.comfy_url)
+        if vinfo:
+            self.vram_free_gb = vinfo["vram_free_gb"]
+            self.vram_total_gb = vinfo["vram_total_gb"]
+        elif nv:
+            self.vram_free_gb = nv["vram_free_gb"]
+            self.vram_total_gb = nv["vram_total_gb"]
+
         if not self.owner_guard:
-            nv = probe_nvidia_smi()
-            return False, "", (nv["gpu_util_pct"] if nv else None)
+            return False, "", util
 
         # 1) Check ComfyUI local queue for owner's own jobs
         try:
@@ -522,27 +678,24 @@ class ComfyPartyWorker:
             for item in (q.get("queue_running") or []) + (q.get("queue_pending") or []):
                 pid = item[1] if isinstance(item, list) and len(item) > 1 else ""
                 if pid and pid not in self.our_prompt_ids:
-                    return True, "主人正在本机 ComfyUI 生图", None
+                    return True, "主人正在本机 ComfyUI 生图", util
         except Exception:
             pass
 
-        # 2) Check NVIDIA GPU utilization / free VRAM when Worker itself is idle
-        nv = probe_nvidia_smi()
-        if nv:
-            self.vram_free_gb = nv["vram_free_gb"]
-            self.vram_total_gb = nv["vram_total_gb"]
-            in_our_work = self.busy_job or self.busy_llm or (time.time() - self.last_our_llm_ts < 70.0)
-            if not in_our_work:
-                if nv["gpu_util_pct"] >= self.max_gpu_util:
-                    return True, f"主人正在使用显卡（GPU 占用 {nv['gpu_util_pct']}%）", nv["gpu_util_pct"]
-                if nv["vram_free_gb"] < self.min_free_vram_gb:
-                    return True, f"本机剩余显存不足（仅剩 {nv['vram_free_gb']} GB）", nv["gpu_util_pct"]
-            return False, "", nv["gpu_util_pct"]
-        return False, "", None
+        # 2) Check external GPU utilization or external VRAM consumption (games / 3D apps)
+        in_our_work = self.busy_job or self.busy_llm or (time.time() - self.last_our_llm_ts < 70.0)
+        if not in_our_work:
+            if util is not None and util >= self.max_gpu_util:
+                return True, f"主人正在使用显卡（GPU 占用 {util}%）", util
+            if vinfo and vinfo["vram_free_gb"] < self.min_free_vram_gb:
+                return True, f"外部程序占用了显存（可用仅剩 {vinfo['vram_free_gb']} GB）", util
+        return False, "", util
 
     def current_state(self) -> tuple[str, str, Optional[int]]:
+        if not self.connected:
+            return "offline", self.last_error or "尚未上线", self.gpu_util_pct
         if self.paused:
-            return "paused", "主人已手动暂停接单", None
+            return "paused", "主人已手动暂停接单", self.gpu_util_pct
         busy_owner, reason, util = self.check_owner_busy()
         if busy_owner and not self.busy_job:
             return "busy_owner", reason, util
@@ -550,8 +703,72 @@ class ComfyPartyWorker:
             return "busy_job", "正在执行共享生图任务", util
         return "idle", "", util
 
+    def get_ui_state(self) -> dict[str, Any]:
+        st, reason, util = self.current_state()
+        return {
+            "online_desired": self.online_desired,
+            "connected": self.connected,
+            "conn_status": self.conn_status,
+            "state": st,
+            "state_reason": reason,
+            "paused": self.paused,
+            "last_error": self.last_error,
+            "comfy_ok": self.comfy_ok,
+            "comfy_version": self.comfy_version,
+            "gpu_name": self.gpu_name,
+            "vram_total_gb": self.vram_total_gb,
+            "vram_free_gb": self.vram_free_gb,
+            "gpu_util_pct": util,
+            "max_loras": self.max_loras,
+            "excluded_count": self.excluded_count,
+            "excluded_loras_sample": self.excluded_loras_list[:20],
+            "shared_loras_count": len(self.inventory.get("loras") or []),
+            "shared_loras_sample": (self.inventory.get("loras") or [])[:40],
+            "ollama_models": self.ollama_models,
+            "recipes": self.local_recipe_status,
+            "matched_recipes": self.matched_recipes,
+            "jobs_completed": self.jobs_completed,
+            "config": self.export_config(),
+            "config_path": str(self.config_path),
+            "logs": list(self.logs),
+        }
+
+    def start_online(self) -> None:
+        with self._lock:
+            if self._session_thread and self._session_thread.is_alive():
+                return
+            self.online_desired = True
+            self.last_error = ""
+            self.conn_status = "connecting"
+            self._session_stop.clear()
+            self._session_thread = threading.Thread(target=self._run_session_loop, daemon=True)
+            self._session_thread.start()
+
+    def stop_online(self) -> None:
+        with self._lock:
+            self.online_desired = False
+            self._session_stop.set()
+            ws = self.ws
+            t = self._session_thread
+        if ws:
+            ws.close()
+        if t and t.is_alive():
+            t.join(timeout=3.0)
+        self.connected = False
+        self.conn_status = "offline"
+        self.log("已一键下线，断开中转站连接")
+
+    def set_paused(self, paused: bool) -> None:
+        self.paused = bool(paused)
+        self.log("已手动暂停接单" if self.paused else "已恢复接单")
+        if self.ws and not self.ws.closed:
+            try:
+                st, reason, util = self.current_state()
+                self.ws.send_json({"type": "heartbeat", "state": st, "state_reason": reason, "vram_free_gb": self.vram_free_gb, "gpu_util_pct": util})
+            except Exception:
+                pass
+
     def audit_workflow_locally(self, workflow: dict[str, Any], job_id: str) -> dict[str, Any]:
-        """Independent security verification on Worker side before sending to ComfyUI."""
         if not isinstance(workflow, dict) or not workflow or len(workflow) > 40:
             raise ValueError("工作流结构异常或节点数量超限")
 
@@ -565,12 +782,17 @@ class ComfyPartyWorker:
         }
 
         cleaned = json.loads(json.dumps(workflow))
+        lora_count = 0
         for nid, node in cleaned.items():
             if not isinstance(node, dict):
                 raise ValueError(f"非法节点 #{nid}")
             ct = str(node.get("class_type") or "")
             if ct not in SAFE_NODE_WHITELIST:
                 raise ValueError(f"本地安全策略拦截非白名单节点：{ct}")
+            if ct in ("LoraLoader", "LoraLoaderModelOnly"):
+                lora_count += 1
+                if lora_count > self.max_loras:
+                    raise ValueError(f"本机显存保护拦截：LoRA 数量 ({lora_count}) 超过上限 ({self.max_loras})")
             inputs = node.get("inputs") or {}
             if not isinstance(inputs, dict):
                 raise ValueError(f"节点 #{nid} inputs 格式错误")
@@ -580,6 +802,10 @@ class ComfyPartyWorker:
                     val = inputs[field_name]
                     if ".." in val or val.startswith(("/", "\\")) or ":" in val:
                         raise ValueError(f"本地安全策略拦截非法路径：{field_name}={val}")
+                    if field_name == "lora_name" and self.exclude_loras and not _filter_excluded([val], self.exclude_loras):
+                        raise ValueError(f"本地隐私策略拦截私密 LoRA：{val}")
+                    if field_name in ("unet_name", "ckpt_name") and self.exclude_unets and not _filter_excluded([val], self.exclude_unets):
+                        raise ValueError(f"本地隐私策略拦截私密底模：{val}")
                     if allowed_set and val not in allowed_set:
                         raise ValueError(f"本机未找到所请求模型：{val}")
 
@@ -635,17 +861,13 @@ class ComfyPartyWorker:
         comfy_ws: Optional[MiniWSClient] = None
         pid = ""
         try:
-            # 1) Local security audit
             safe_wf = self.audit_workflow_locally(workflow_raw, job_id)
-
-            # 2) Owner-first double check
             busy_owner, reason, _ = self.check_owner_busy()
             if self.paused:
                 raise RuntimeError("节点已暂停接单")
             if busy_owner:
                 raise RuntimeError(f"主人优先让路：{reason}")
 
-            # 3) Connect local ComfyUI WebSocket for live step progress
             client_id = "cp_" + secrets.token_hex(6)
             comfy_ws_url = self.comfy_url.replace("http://", "ws://").replace("https://", "wss://") + f"/ws?clientId={client_id}"
             try:
@@ -654,7 +876,7 @@ class ComfyPartyWorker:
             except Exception:
                 comfy_ws = None
 
-            # 4) Submit to local ComfyUI
+            self.log(f"开始渲染共享任务 {job_id} ({msg.get('recipe_id', '')})")
             ws.send_json({"type": "job_progress", "job_id": job_id, "stage": "已提交本机 ComfyUI，加载模型…", "percent": 5})
             resp = _http_json(f"{self.comfy_url}/prompt", data={"prompt": safe_wf, "client_id": client_id}, timeout=20)
             pid = str(resp.get("prompt_id") or "")
@@ -662,17 +884,16 @@ class ComfyPartyWorker:
                 raise RuntimeError(f"ComfyUI 拒绝了工作流：{resp}")
             self.our_prompt_ids.add(pid)
 
-            # 5) Wait & stream real-time step progress
             t0 = time.time()
             last_hist_check = 0.0
             finished_entry = None
             while time.time() - t0 < timeout_sec:
-                if self.cancel_job_id == job_id:
+                if self.cancel_job_id == job_id or self._session_stop.is_set():
                     try:
                         _http_json(f"{self.comfy_url}/interrupt", data={}, timeout=4)
                     except Exception:
                         pass
-                    raise RuntimeError("任务已被取消或超时熔断")
+                    raise RuntimeError("任务已被取消")
 
                 if comfy_ws and not comfy_ws.closed:
                     try:
@@ -697,7 +918,6 @@ class ComfyPartyWorker:
                                 )
                             elif etype == "executing" and edata.get("prompt_id") == pid:
                                 if edata.get("node") is None:
-                                    # Execution finished, fetch history right away
                                     last_hist_check = 0.0
                             elif etype == "execution_error" and edata.get("prompt_id") == pid:
                                 raise RuntimeError(str(edata.get("exception_message") or "ComfyUI 执行出错"))
@@ -722,7 +942,6 @@ class ComfyPartyWorker:
             if st_obj.get("status_str") == "error":
                 raise RuntimeError(f"ComfyUI 报错：{st_obj.get('messages')}")
 
-            # 6) Fetch generated PNG(s) from ComfyUI and upload to Hub
             ws.send_json({"type": "job_progress", "job_id": job_id, "stage": "正在回传成品图到中转站…", "percent": 96})
             out_images: list[tuple[str, bytes]] = []
             for nout in (finished_entry.get("outputs") or {}).values():
@@ -751,9 +970,10 @@ class ComfyPartyWorker:
                     fallback_b64.append(base64.b64encode(raw_img).decode("ascii"))
 
             ws.send_json({"type": "job_result", "job_id": job_id, "ok": True, "images_b64": fallback_b64})
-            print(f"[Worker] Job {job_id} done ({len(out_images)} img)", flush=True)
+            self.jobs_completed += 1
+            self.log(f"任务 {job_id} 出图完成 ({round(time.time() - t0, 1)}s)")
         except Exception as exc:
-            print(f"[Worker] Job {job_id} failed: {exc}", flush=True)
+            self.log(f"任务 {job_id} 失败: {exc}")
             try:
                 ws.send_json({"type": "job_result", "job_id": job_id, "ok": False, "error": str(exc)})
             except Exception:
@@ -778,7 +998,6 @@ class ComfyPartyWorker:
                     "vram_free_gb": self.vram_free_gb,
                     "gpu_util_pct": util,
                 }
-                # Refresh Ollama & ComfyUI models every ~2 minutes when idle
                 if ticks % 24 == 0 and not self.busy_job:
                     try:
                         self.refresh_capabilities()
@@ -790,23 +1009,19 @@ class ComfyPartyWorker:
             except Exception:
                 break
 
-    def run_forever(self) -> None:
+    def _run_session_loop(self) -> None:
         backoff = 3
-        print(f"[ComfyParty Worker] 节点名: {self.name} | 目标 Hub: {self.hub_ws}", flush=True)
-        print(f"[ComfyParty Worker] ComfyUI: {self.comfy_url} | Ollama: {self.ollama_url or '已关闭'}", flush=True)
-        print(f"[ComfyParty Worker] 安全白名单节点数: {len(SAFE_NODE_WHITELIST)} | 主人优先避让: {'开启' if self.owner_guard else '关闭'}", flush=True)
-
-        while not self.stop_event.is_set():
+        self.log(f"准备上线节点「{self.name}」→ {self.hub_ws}")
+        while not self._session_stop.is_set():
             ws: Optional[MiniWSClient] = None
             stop_hb = threading.Event()
             try:
+                self.conn_status = "connecting"
                 self.refresh_capabilities()
-                st, reason, util = self.current_state()
-                print(
-                    f"[Worker] 扫描完成: GPU={self.gpu_name} ({self.vram_free_gb}/{self.vram_total_gb} GB), "
-                    f"UNET={len(self.inventory['unets'])}, CKPT={len(self.inventory['checkpoints'])}, "
-                    f"Ollama={[m['name'] for m in self.ollama_models]}",
-                    flush=True,
+                st_init = "paused" if self.paused else ("busy_owner" if self.check_owner_busy()[0] else "idle")
+                self.log(
+                    f"扫描完成: {self.gpu_name} (可用 {self.vram_free_gb}/{self.vram_total_gb}G, LoRA上限={self.max_loras}), "
+                    f"LoRA={len(self.inventory['loras'])} (隐私屏蔽 {self.excluded_count} 个), Ollama={len(self.ollama_models)}"
                 )
 
                 ws = MiniWSClient(self.hub_ws, timeout=20)
@@ -821,12 +1036,13 @@ class ComfyPartyWorker:
                         "gpu_name": self.gpu_name,
                         "vram_total_gb": self.vram_total_gb,
                         "vram_free_gb": self.vram_free_gb,
-                        "gpu_util_pct": util,
+                        "gpu_util_pct": self.gpu_util_pct,
                         "comfy_version": self.comfy_version,
                         "allow_nsfw": self.allow_nsfw,
                         "owner_guard": self.owner_guard,
-                        "state": st,
-                        "state_reason": reason,
+                        "max_loras": self.max_loras,
+                        "state": st_init,
+                        "state_reason": "",
                         "allowed_recipes": self.allowed_recipes,
                         "inventory": self.inventory,
                         "ollama_models": self.ollama_models,
@@ -837,23 +1053,31 @@ class ComfyPartyWorker:
                 hb_thread.start()
                 backoff = 3
 
-                while not self.stop_event.is_set():
+                while not self._session_stop.is_set():
                     try:
-                        op, raw = ws.recv(timeout=30.0)
+                        op, raw = ws.recv(timeout=25.0)
                     except socket.timeout:
                         ws.send_ping()
                         continue
                     if op == 0x8:
-                        print("[Worker] Hub 关闭了连接", flush=True)
+                        self.log("Hub 关闭了连接")
                         break
                     if op != 0x1:
                         continue
                     msg = json.loads(raw.decode("utf-8", errors="ignore"))
                     mtype = msg.get("type")
                     if mtype == "welcome":
-                        print(f"[Worker] 上线成功！{msg.get('message', '')} -> {msg.get('matched_recipes')}", flush=True)
+                        self.connected = True
+                        self.conn_status = "online"
+                        self.last_error = ""
+                        self.matched_recipes = list(msg.get("matched_recipes") or [])
+                        self.log(f"上线成功！{msg.get('message', '')} -> {self.matched_recipes}")
                     elif mtype == "error":
-                        print(f"[Worker] Hub 拒绝接入：{msg.get('error')}", flush=True)
+                        self.last_error = str(msg.get("error") or "认证失败")
+                        self.conn_status = "error"
+                        self.log(f"Hub 拒绝接入：{self.last_error}")
+                        self._session_stop.set()
+                        self.online_desired = False
                         break
                     elif mtype == "job_submit":
                         threading.Thread(target=self.handle_job_submit, args=(ws, msg), daemon=True).start()
@@ -865,27 +1089,418 @@ class ComfyPartyWorker:
                         act = msg.get("action")
                         if act == "pause":
                             self.paused = True
-                            print("[Worker] 收到指令：已暂停接单", flush=True)
+                            self.log("收到远程指令：已暂停接单")
                         elif act == "resume":
                             self.paused = False
-                            print("[Worker] 收到指令：恢复接单", flush=True)
+                            self.log("收到远程指令：已恢复接单")
                         elif act == "toggle_nsfw":
                             self.allow_nsfw = bool(msg.get("value"))
-                            print(f"[Worker] 收到指令：allow_nsfw={self.allow_nsfw}", flush=True)
-            except KeyboardInterrupt:
-                self.stop_event.set()
-                break
+                            self.log(f"收到远程指令：allow_nsfw={self.allow_nsfw}")
             except Exception as exc:
-                print(f"[Worker] 连接/探测异常：{exc}，{backoff} 秒后重试…", flush=True)
+                if not self._session_stop.is_set():
+                    self.last_error = str(exc)
+                    self.conn_status = "error"
+                    self.log(f"连接/探测异常：{exc}，{backoff} 秒后重试…")
             finally:
                 stop_hb.set()
+                self.connected = False
                 if ws:
                     ws.close()
                 self.ws = None
 
-            if not self.stop_event.is_set():
-                time.sleep(backoff)
+            if not self._session_stop.is_set():
+                self._session_stop.wait(backoff)
                 backoff = min(30, backoff + 3)
+
+        self.connected = False
+        if self.conn_status != "error":
+            self.conn_status = "offline"
+
+
+# ==============================================================================
+# 5. Built-in Zero-Dependency Local Web Control Panel (127.0.0.1 only!)
+# ==============================================================================
+LOCAL_UI_HTML = r"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ComfyParty 贡献端控制台</title>
+<script>
+(function(){
+  var m = localStorage.getItem('cpw-theme') || 'auto';
+  var dk = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  document.documentElement.dataset.theme = m === 'auto' ? (dk ? 'dark' : 'light') : m;
+})();
+</script>
+<style>
+:root{
+  --bg:#eef2f8;--b1:rgba(99,132,255,.24);--b2:rgba(236,130,214,.20);--b3:rgba(56,198,212,.18);
+  --glass:rgba(255,255,255,.70);--glass-s:rgba(255,255,255,.88);--border:rgba(255,255,255,.78);
+  --shadow:0 12px 32px -12px rgba(24,39,75,.14),inset 0 1px 0 rgba(255,255,255,.9);
+  --ink:#141926;--dim:#54607a;--faint:#7d89a3;--hair:rgba(20,25,38,.09);--fill:rgba(20,25,38,.045);--fill2:rgba(20,25,38,.085);
+  --accent:#4c6ef5;--accent-s:rgba(76,110,245,.14);--good:#12b886;--good-s:rgba(18,184,134,.15);
+  --warn:#e67700;--warn-s:rgba(230,119,0,.15);--bad:#e03131;--bad-s:rgba(224,49,49,.15);
+}
+html[data-theme="dark"]{
+  --bg:#0c101b;--b1:rgba(76,110,245,.24);--b2:rgba(190,75,219,.18);--b3:rgba(21,170,191,.16);
+  --glass:rgba(22,28,45,.66);--glass-s:rgba(24,31,50,.90);--border:rgba(255,255,255,.11);
+  --shadow:0 14px 36px -14px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.08);
+  --ink:#eef2ff;--dim:#9aa7c4;--faint:#6f7c99;--hair:rgba(255,255,255,.10);--fill:rgba(255,255,255,.055);--fill2:rgba(255,255,255,.10);
+  --accent:#6c8cff;--accent-s:rgba(108,140,255,.18);--good:#20c997;--good-s:rgba(32,201,151,.16);
+  --warn:#ffa94d;--warn-s:rgba(255,169,77,.16);--bad:#ff6b6b;--bad-s:rgba(255,107,107,.16);
+}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei UI",sans-serif;color:var(--ink);background:var(--bg);padding:16px}
+body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background:radial-gradient(620px 500px at 12% 10%,var(--b1),transparent 68%),radial-gradient(560px 460px at 88% 16%,var(--b2),transparent 66%),radial-gradient(620px 520px at 56% 92%,var(--b3),transparent 70%)}
+.wrap{max-width:1160px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+.glass{background:var(--glass);backdrop-filter:blur(22px) saturate(160%);-webkit-backdrop-filter:blur(22px) saturate(160%);border:1px solid var(--border);box-shadow:var(--shadow);border-radius:18px}
+.top{padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.brand-mark{width:34px;height:34px;border-radius:11px;display:grid;place-items:center;background:linear-gradient(135deg,var(--accent),#a855f7);color:#fff;font-weight:700}
+h1{font-size:15px;margin:0} h2{font-size:13px;margin:0}
+.grid{display:grid;grid-template-columns:1.1fr 1fr;gap:14px;align-items:start}
+.col{display:flex;flex-direction:column;gap:14px;min-width:0}
+.card{padding:16px}
+.head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;flex-wrap:wrap}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600;background:var(--fill);color:var(--dim);border:1px solid var(--hair)}
+.chip.good{background:var(--good-s);color:var(--good);border-color:transparent}
+.chip.warn{background:var(--warn-s);color:var(--warn);border-color:transparent}
+.chip.bad{background:var(--bad-s);color:var(--bad);border-color:transparent}
+.chip.accent{background:var(--accent-s);color:var(--accent);border-color:transparent}
+.dot{width:7px;height:7px;border-radius:50%;background:currentColor}
+.btn{appearance:none;border:1px solid var(--hair);background:var(--fill);color:var(--ink);font:inherit;font-size:13px;font-weight:600;padding:7px 14px;min-height:36px;border-radius:12px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.btn:hover:not(:disabled){background:var(--fill2)} .btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.primary{background:var(--accent);color:#fff;border-color:transparent}
+.btn.good{background:var(--good);color:#fff;border-color:transparent}
+.btn.danger{background:var(--bad-s);color:var(--bad);border-color:rgba(224,49,49,.25)}
+.btn.sm{font-size:12px;padding:5px 10px;min-height:32px}
+.fgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.field{display:flex;flex-direction:column;gap:5px}
+.field label{font-size:12px;font-weight:600;color:var(--dim)}
+input[type="text"],input[type="password"],input[type="number"]{width:100%;font:inherit;font-size:13px;color:var(--ink);background:var(--fill);border:1px solid var(--hair);border-radius:11px;padding:8px 10px;outline:none}
+input:focus{border-color:var(--accent);background:var(--glass-s)}
+.specs{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px}
+.spec{padding:9px 11px;border-radius:12px;background:var(--fill);border:1px solid var(--hair)}
+.spec .k{font-size:11px;color:var(--faint)} .spec .v{font-size:13px;font-weight:700;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mono{font-family:ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums}
+.rec-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.rec-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;border-radius:12px;background:var(--fill);border:1px solid var(--hair);font-size:12px}
+.rec-item.miss{opacity:.48}
+.logs{height:210px;overflow-y:auto;background:var(--fill2);border:1px solid var(--hair);border-radius:12px;padding:10px;font:11px/1.55 ui-monospace,Consolas,monospace;color:var(--dim);white-space:pre-wrap;word-break:break-word}
+.sw{display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--dim);cursor:pointer}
+.sw input{accent-color:var(--accent);width:15px;height:15px}
+.toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);padding:8px 15px;border-radius:999px;font-size:12px;font-weight:600;opacity:0;pointer-events:none;transition:opacity .18s}
+.toast.show{opacity:1}
+footer{text-align:right;font-size:11px;color:var(--faint)}
+@media(max-width:860px){.grid,.fgrid,.rec-grid,.specs{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top glass">
+    <div class="row">
+      <div class="brand-mark">CP</div>
+      <h1>ComfyParty 算力贡献端</h1>
+      <span class="chip" id="stChip"><i class="dot"></i><span id="stText">加载中…</span></span>
+    </div>
+    <div class="row">
+      <button class="btn good" id="toggleOnlineBtn">🚀 一键上线</button>
+      <button class="btn" id="togglePauseBtn" style="display:none">⏸ 暂停接单</button>
+      <button class="btn sm" id="rescanBtn">🔍 重扫模型</button>
+      <button class="btn sm" id="themeBtn">◐</button>
+    </div>
+  </header>
+
+  <div class="grid">
+    <div class="col">
+      <section class="card glass">
+        <div class="head">
+          <h2>节点连接与隐私配置</h2>
+          <button class="btn primary sm" id="saveBtn">💾 保存配置</button>
+        </div>
+        <div class="fgrid">
+          <div class="field" style="grid-column:1/-1"><label>中转站地址 (Hub URL)</label><input id="fHub" type="text" placeholder="https://your-site.example/draw"></div>
+          <div class="field"><label>节点接入密钥 (cpw_...)</label><input id="fKey" type="password" placeholder="网页「贡献算力」里生成的密钥"></div>
+          <div class="field"><label>节点展示昵称</label><input id="fName" type="text" placeholder="例如：阿泽的4070Ti"></div>
+          <div class="field"><label>本机 ComfyUI 地址</label><input id="fComfy" type="text"></div>
+          <div class="field"><label>本机 Ollama 地址</label><input id="fOllama" type="text"></div>
+          <div class="field" style="grid-column:1/-1">
+            <label>隐私屏蔽 LoRA 关键词（逗号分隔，命中文件根本不上报）</label>
+            <input id="fExcl" type="text" placeholder="例如：private_face,my_lora">
+          </div>
+          <div class="field"><label>单次最大 LoRA 数（0=按显存自动）</label><input id="fMaxLora" type="number" min="0" max="6"></div>
+          <div class="field"><label>主人打游戏避让 GPU 阈值 (%)</label><input id="fGpuUtil" type="number" min="20" max="100"></div>
+        </div>
+        <div class="row" style="margin-top:12px;gap:16px">
+          <label class="sw"><input type="checkbox" id="fShareOllama"> 共享本机 Ollama 扩写</label>
+          <label class="sw"><input type="checkbox" id="fOwnerGuard"> 主人优先自动避让</label>
+          <label class="sw"><input type="checkbox" id="fNsfw"> 允许成人向提示词</label>
+        </div>
+      </section>
+
+      <section class="card glass">
+        <div class="head">
+          <h2>隐私屏蔽核验</h2>
+          <span class="chip good" id="exclChip">已屏蔽 0 个</span>
+        </div>
+        <details>
+          <summary style="cursor:pointer;font-size:12px;color:var(--dim)">展开查看：当前将公开共享的 LoRA 列表（确认不含你的私人模型）</summary>
+          <div id="sharedLoraList" class="logs" style="height:120px;margin-top:8px"></div>
+        </details>
+      </section>
+    </div>
+
+    <div class="col">
+      <section class="card glass">
+        <div class="head">
+          <h2>本机硬件与共享架构</h2>
+          <span class="chip accent mono" id="jobsChip">累计出图 0 张</span>
+        </div>
+        <div class="specs">
+          <div class="spec"><div class="k">显卡 / LoRA上限</div><div class="v" id="spGpu">--</div></div>
+          <div class="spec"><div class="k">有效可用显存</div><div class="v mono" id="spVram">--</div></div>
+          <div class="spec"><div class="k">GPU 占用 / Ollama</div><div class="v mono" id="spUtil">--</div></div>
+        </div>
+        <div class="rec-grid" id="recGrid"></div>
+      </section>
+
+      <section class="card glass">
+        <div class="head"><h2>实时运行日志</h2><span class="mono" style="font-size:11px;color:var(--faint)" id="cfgPathLbl"></span></div>
+        <div class="logs" id="logBox"></div>
+      </section>
+    </div>
+  </div>
+  <footer>仅监听 127.0.0.1 本机访问 · Made with 🦴 by 聪明绝顶二狗子</footer>
+</div>
+<div class="toast glass" id="toast"></div>
+<script>
+const $ = (id) => document.getElementById(id);
+let loadedOnce = false;
+let lastState = null;
+
+function toast(m){const e=$('toast');e.textContent=m;e.classList.add('show');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('show'),2600);}
+async function api(p, body){
+  const r = await fetch(p, body !== undefined ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)} : {});
+  const d = await r.json();
+  if(!r.ok) throw new Error(d.error || '操作失败');
+  return d;
+}
+
+$('themeBtn').onclick = () => {
+  const cur = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = cur;
+  localStorage.setItem('cpw-theme', cur);
+};
+
+function fillForm(cfg){
+  $('fHub').value = cfg.hub || '';
+  $('fKey').value = cfg.key || '';
+  $('fName').value = cfg.name || '';
+  $('fComfy').value = cfg.comfy_url || 'http://127.0.0.1:8188';
+  $('fOllama').value = cfg.ollama_url || 'http://127.0.0.1:11434';
+  $('fExcl').value = (cfg.exclude_loras || []).join(', ');
+  $('fMaxLora').value = cfg.max_loras || 0;
+  $('fGpuUtil').value = cfg.max_gpu_util || 65;
+  $('fShareOllama').checked = !cfg.no_ollama;
+  $('fOwnerGuard').checked = cfg.owner_guard !== false;
+  $('fNsfw').checked = Boolean(cfg.allow_nsfw);
+}
+
+function readForm(){
+  const checks = [...document.querySelectorAll('#recGrid input[type="checkbox"]')];
+  const readyChecks = checks.filter(c => !c.disabled);
+  const picked = readyChecks.filter(c => c.checked).map(c => c.value);
+  const allowed_recipes = picked.length === readyChecks.length ? [] : picked;
+  return {
+    hub: $('fHub').value.trim(),
+    key: $('fKey').value.trim(),
+    name: $('fName').value.trim(),
+    comfy_url: $('fComfy').value.trim(),
+    ollama_url: $('fOllama').value.trim(),
+    no_ollama: !$('fShareOllama').checked,
+    owner_guard: $('fOwnerGuard').checked,
+    allow_nsfw: $('fNsfw').checked,
+    max_loras: Number($('fMaxLora').value) || 0,
+    max_gpu_util: Number($('fGpuUtil').value) || 65,
+    exclude_loras: $('fExcl').value.split(/[,，]/).map(s=>s.trim()).filter(Boolean),
+    allowed_recipes,
+  };
+}
+
+function render(d){
+  lastState = d;
+  if(!loadedOnce){ fillForm(d.config); loadedOnce = true; }
+  const stMap = {
+    idle: ['good','已上线 · 空闲接单'],
+    busy_job: ['accent','已上线 · 正在帮画'],
+    busy_owner: ['warn','已上线 · 主人优先避让'],
+    paused: ['warn','已上线 · 已暂停接单'],
+    offline: ['', d.conn_status === 'connecting' ? '正在连接中转站…' : (d.last_error ? '连接异常：' + d.last_error : '已下线')],
+  };
+  const [cls, txt] = stMap[d.state] || ['', d.state];
+  $('stChip').className = 'chip ' + cls;
+  $('stText').textContent = txt;
+
+  const btn = $('toggleOnlineBtn');
+  if(d.online_desired){
+    btn.className = 'btn danger';
+    btn.textContent = '⏹ 一键下线';
+  } else {
+    btn.className = 'btn good';
+    btn.textContent = '🚀 一键上线';
+  }
+  const pBtn = $('togglePauseBtn');
+  pBtn.style.display = d.connected ? 'inline-flex' : 'none';
+  pBtn.textContent = d.paused ? '▶ 恢复接单' : '⏸ 暂停接单';
+
+  $('spGpu').textContent = `${d.gpu_name} · ≤${d.max_loras}`;
+  $('spVram').textContent = `${d.vram_free_gb} / ${d.vram_total_gb} GB`;
+  $('spUtil').textContent = `${d.gpu_util_pct != null ? d.gpu_util_pct + '%' : '--'} / ${d.ollama_models.length ? 'Ollama就绪' : '无Ollama'}`;
+  $('jobsChip').textContent = `累计出图 ${d.jobs_completed} 张`;
+  $('exclChip').textContent = `已物理屏蔽 ${d.excluded_count} 个私人模型 · 公开 ${d.shared_loras_count} 个`;
+  $('sharedLoraList').textContent = (d.shared_loras_sample || []).join('\n') || '（无）';
+  $('cfgPathLbl').textContent = d.config_path || '';
+
+  const allow = d.config.allowed_recipes || [];
+  const grid = $('recGrid');
+  if(!grid.dataset.built || grid.dataset.cnt !== String((d.recipes||[]).length)){
+    grid.innerHTML = '';
+    (d.recipes || []).forEach(r => {
+      const checked = r.ready && (allow.length === 0 || allow.includes(r.id));
+      const div = document.createElement('label');
+      div.className = 'rec-item' + (r.ready ? '' : ' miss');
+      div.innerHTML = `<span><input type="checkbox" value="${r.id}" ${checked?'checked':''} ${r.ready?'':'disabled'}> <strong>${r.name}</strong></span><span class="mono" style="color:var(--faint)">${r.ready ? r.model_count + ' 底模' : '缺 ' + r.missing.join('/')}</span>`;
+      grid.appendChild(div);
+    });
+    grid.dataset.built = '1';
+    grid.dataset.cnt = String((d.recipes||[]).length);
+  }
+
+  const lb = $('logBox');
+  const atBottom = lb.scrollHeight - lb.scrollTop - lb.clientHeight < 30;
+  lb.textContent = (d.logs || []).join('\n');
+  if(atBottom) lb.scrollTop = lb.scrollHeight;
+}
+
+async function poll(){ try { render(await api('/api/state')); } catch {} }
+
+$('saveBtn').onclick = async () => {
+  try {
+    const d = await api('/api/config', readForm());
+    $('recGrid').dataset.built = '';
+    render(d);
+    toast('配置已保存并生效');
+  } catch(e){ toast(e.message); }
+};
+
+$('toggleOnlineBtn').onclick = async () => {
+  try {
+    if(lastState && lastState.online_desired){
+      render(await api('/api/offline', {}));
+      toast('已一键下线');
+    } else {
+      await api('/api/config', readForm());
+      render(await api('/api/online', {}));
+      toast('正在一键上线…');
+    }
+  } catch(e){ toast(e.message); }
+};
+
+$('togglePauseBtn').onclick = async () => {
+  try {
+    const ep = (lastState && lastState.paused) ? '/api/resume' : '/api/pause';
+    render(await api(ep, {}));
+  } catch(e){ toast(e.message); }
+};
+
+$('rescanBtn').onclick = async () => {
+  try {
+    $('recGrid').dataset.built = '';
+    render(await api('/api/rescan', {}));
+    toast('模型重扫完成');
+  } catch(e){ toast(e.message); }
+};
+
+poll();
+setInterval(poll, 2500);
+</script>
+</body>
+</html>
+"""
+
+
+def start_local_ui_server(worker: ComfyPartyWorker, port: int) -> http.server.ThreadingHTTPServer:
+    class UIHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            pass
+
+        def _send_json(self, obj: Any, code: int = 200) -> None:
+            raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _read_json(self) -> dict[str, Any]:
+            ln = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(ln) if ln > 0 else b"{}"
+            return json.loads(raw.decode("utf-8", errors="replace")) if raw else {}
+
+        def do_GET(self) -> None:
+            path = urllib.parse.urlparse(self.path).path
+            if path in ("/", "/index.html"):
+                body = LOCAL_UI_HTML.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if path == "/api/state":
+                return self._send_json(worker.get_ui_state())
+            self.send_error(404)
+
+        def do_POST(self) -> None:
+            path = urllib.parse.urlparse(self.path).path
+            try:
+                if path == "/api/config":
+                    body = self._read_json()
+                    was_online = worker.online_desired
+                    worker.apply_config(body)
+                    worker.save_config()
+                    try:
+                        worker.refresh_capabilities()
+                    except Exception:
+                        pass
+                    if was_online:
+                        worker.stop_online()
+                        worker.start_online()
+                    return self._send_json(worker.get_ui_state())
+                if path == "/api/online":
+                    worker.start_online()
+                    return self._send_json(worker.get_ui_state())
+                if path == "/api/offline":
+                    worker.stop_online()
+                    return self._send_json(worker.get_ui_state())
+                if path == "/api/pause":
+                    worker.set_paused(True)
+                    return self._send_json(worker.get_ui_state())
+                if path == "/api/resume":
+                    worker.set_paused(False)
+                    return self._send_json(worker.get_ui_state())
+                if path == "/api/rescan":
+                    worker.refresh_capabilities()
+                    return self._send_json(worker.get_ui_state())
+                self.send_error(404)
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, code=400)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), UIHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
 
 
 def main() -> None:
@@ -894,49 +1509,121 @@ def main() -> None:
             sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         except Exception:
             pass
-    ap = argparse.ArgumentParser(description="ComfyParty 零依赖共享算力贡献端")
-    ap.add_argument("--config", help="JSON 配置文件路径（可选）")
-    ap.add_argument("--hub", default="http://127.0.0.1:18288", help="ComfyParty Hub 地址（支持 http/https/ws/wss 和子路径）")
+    ap = argparse.ArgumentParser(description="ComfyParty 零依赖共享算力贡献端（内置可视化一键上下线控制台）")
+    ap.add_argument("--config", default="", help="JSON 配置文件路径（默认读取同目录 worker.local.json）")
+    ap.add_argument("--hub", default="", help="ComfyParty Hub 地址（支持 http/https/ws/wss 和子路径）")
     ap.add_argument("--key", default="", help="在网页「贡献算力」里生成的节点密钥")
     ap.add_argument("--name", default="", help="节点展示昵称（例如：阿泽的4070Ti）")
     ap.add_argument("--owner-name", default="", help="主人昵称（仅无密钥本地开发模式有效）")
-    ap.add_argument("--comfy-url", default="http://127.0.0.1:8188", help="本机 ComfyUI 地址")
-    ap.add_argument("--ollama-url", default="http://127.0.0.1:11434", help="本机 Ollama 地址（同机扩写）")
+    ap.add_argument("--comfy-url", default="", help="本机 ComfyUI 地址（默认 http://127.0.0.1:8188）")
+    ap.add_argument("--ollama-url", default="", help="本机 Ollama 地址（默认 http://127.0.0.1:11434）")
     ap.add_argument("--no-ollama", action="store_true", help="仅共享生图，不共享本地 Ollama")
     ap.add_argument("--allow-nsfw", action="store_true", help="允许本节点接成人向提示词（默认关闭）")
-    ap.add_argument("--no-owner-guard", action="store_true", help="关闭主人优先显存/队列避让（仅专用机推荐）")
-    ap.add_argument("--max-gpu-util", type=int, default=65, help="GPU 占用超过该百分比时自动让路（默认 65）")
-    ap.add_argument("--min-free-vram", type=float, default=2.5, help="剩余显存低于该 GB 数时自动让路（默认 2.5）")
+    ap.add_argument("--no-owner-guard", action="store_true", help="关闭主人优先显存/队列避让")
+    ap.add_argument("--max-gpu-util", type=int, default=0, help="GPU 占用超过该百分比时自动让路（默认 65）")
+    ap.add_argument("--min-free-vram", type=float, default=0.0, help="外部占用后剩余可用显存低于该 GB 数时让路（默认 2.5）")
+    ap.add_argument("--max-loras", type=int, default=-1, help="单次最多挂载 LoRA 数（0=按显存自动：8G=2, 12G=4, 16G+=6）")
     ap.add_argument("--only-recipes", default="", help="仅开放指定配方，逗号分隔（例如 moss_2d,krea2）")
+    ap.add_argument("--exclude-loras", default="", help="隐私过滤：排除包含这些关键词/正则的私人 LoRA（逗号分隔）")
+    ap.add_argument("--exclude-unets", default="", help="隐私过滤：排除包含这些关键词/正则的私人底模（逗号分隔）")
+    ap.add_argument("--ui-port", type=int, default=18289, help="本机可视化控制台端口（仅监听 127.0.0.1，默认 18289）")
+    ap.add_argument("--headless", action="store_true", help="纯命令行无控制台模式（直接上线）")
+    ap.add_argument("--no-browser", action="store_true", help="启动时不自动弹出浏览器")
+    ap.add_argument("--auto-online", action="store_true", help="启动本地控制台的同时立刻自动上线")
     ap.add_argument("--check-models", action="store_true", help="仅检测本机 ComfyUI 模型就绪情况后退出")
     args = ap.parse_args()
 
+    default_cfg_path = Path(args.config) if args.config else (Path(__file__).resolve().parent / "worker.local.json")
     cfg: dict[str, Any] = {
-        "hub": args.hub,
-        "key": args.key,
-        "name": args.name or socket.gethostname(),
-        "owner_name": args.owner_name,
-        "comfy_url": args.comfy_url,
-        "ollama_url": args.ollama_url,
-        "no_ollama": args.no_ollama,
-        "allow_nsfw": args.allow_nsfw,
-        "owner_guard": not args.no_owner_guard,
-        "max_gpu_util": args.max_gpu_util,
-        "min_free_vram_gb": args.min_free_vram,
-        "allowed_recipes": [x.strip() for x in args.only_recipes.split(",") if x.strip()],
+        "hub": "http://127.0.0.1:18288",
+        "key": "",
+        "name": socket.gethostname(),
+        "owner_name": "",
+        "comfy_url": "http://127.0.0.1:8188",
+        "ollama_url": "http://127.0.0.1:11434",
+        "no_ollama": False,
+        "allow_nsfw": False,
+        "owner_guard": True,
+        "max_gpu_util": 65,
+        "min_free_vram_gb": 2.5,
+        "max_loras": 0,
+        "allowed_recipes": [],
+        "exclude_loras": [],
+        "exclude_unets": [],
     }
+    has_saved_cfg = default_cfg_path.is_file()
+    if has_saved_cfg:
+        try:
+            cfg.update(json.loads(default_cfg_path.read_text(encoding="utf-8")))
+        except Exception:
+            pass
 
-    if args.config:
-        cpath = Path(args.config)
-        loaded = json.loads(cpath.read_text(encoding="utf-8"))
-        cfg.update(loaded)
+    if args.hub:
+        cfg["hub"] = args.hub
+    if args.key:
+        cfg["key"] = args.key
+    if args.name:
+        cfg["name"] = args.name
+    if args.owner_name:
+        cfg["owner_name"] = args.owner_name
+    if args.comfy_url:
+        cfg["comfy_url"] = args.comfy_url
+    if args.ollama_url:
+        cfg["ollama_url"] = args.ollama_url
+    if args.no_ollama:
+        cfg["no_ollama"] = True
+    if args.allow_nsfw:
+        cfg["allow_nsfw"] = True
+    if args.no_owner_guard:
+        cfg["owner_guard"] = False
+    if args.max_gpu_util > 0:
+        cfg["max_gpu_util"] = args.max_gpu_util
+    if args.min_free_vram > 0:
+        cfg["min_free_vram_gb"] = args.min_free_vram
+    if args.max_loras >= 0:
+        cfg["max_loras"] = args.max_loras
+    if args.only_recipes:
+        cfg["allowed_recipes"] = [x.strip() for x in args.only_recipes.split(",") if x.strip()]
+    if args.exclude_loras:
+        cfg["exclude_loras"] = [x.strip() for x in args.exclude_loras.split(",") if x.strip()]
+    if args.exclude_unets:
+        cfg["exclude_unets"] = [x.strip() for x in args.exclude_unets.split(",") if x.strip()]
 
     if args.check_models:
         print_model_check_report(cfg["comfy_url"].rstrip("/"), "" if cfg.get("no_ollama") else cfg["ollama_url"].rstrip("/"))
         return
 
-    worker = ComfyPartyWorker(cfg)
-    worker.run_forever()
+    worker = ComfyPartyWorker(cfg, config_path=default_cfg_path)
+    try:
+        worker.refresh_capabilities()
+    except Exception as exc:
+        worker.log(f"首次扫描提示：{exc}")
+
+    should_auto_online = bool(args.headless or args.auto_online or args.hub or args.config)
+
+    if args.headless:
+        worker.start_online()
+        try:
+            while worker.online_desired:
+                time.sleep(1.0)
+        except KeyboardInterrupt:
+            worker.stop_online()
+        return
+
+    ui_srv = start_local_ui_server(worker, args.ui_port)
+    ui_url = f"http://127.0.0.1:{args.ui_port}/"
+    worker.log(f"本机可视化控制台已启动：{ui_url}（一键上下线 / 勾选模型 / 隐私屏蔽）")
+    if should_auto_online:
+        worker.start_online()
+    elif not args.no_browser:
+        threading.Timer(0.6, lambda: webbrowser.open(ui_url)).start()
+
+    try:
+        while True:
+            time.sleep(1.0)
+    except KeyboardInterrupt:
+        worker.stop_online()
+        ui_srv.shutdown()
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-/* ComfyParty Web Frontend — Relative-path SPA with SSE live updates */
+/* ComfyParty Web Frontend — Relative-path SPA with SSE live updates, presets & queueing */
 (function () {
   const state = {
     boot: null,
@@ -6,12 +6,14 @@
     recipes: [],
     selectedRecipeId: '',
     selectedWorkerId: 'auto',
+    selectedPresetId: '',
     selectedModel: '',
     selectedLang: 'zh',
     variantsCount: 1,
     expandedVariants: [],
     activeVariantIdx: 0,
     loras: [],
+    maxLoras: 4,
     activeJobId: null,
     activeJobTimer: null,
     galleryScope: 'all',
@@ -94,10 +96,11 @@
     $(id).addEventListener('click', (e) => { if (e.target === $(id)) $(id).close(); });
   });
 
-  // ==================== Recipes & Workers Sync ====================
+  // ==================== Recipes, Presets & Workers Sync ====================
   function computeOnlineRecipeCounts() {
     const counts = {};
     state.workers.forEach((w) => {
+      if (w.state === 'paused') return;
       (w.recipes || []).forEach((r) => {
         counts[r.recipe_id] = (counts[r.recipe_id] || 0) + 1;
       });
@@ -118,7 +121,10 @@
     if (!compat.length) return { worker: null, match: null };
     let w = state.selectedWorkerId !== 'auto'
       ? compat.find((x) => x.worker_id === state.selectedWorkerId)
-      : compat.find((x) => x.state === 'idle') || compat[0];
+      : compat.filter((x) => x.state !== 'paused').sort((a, b) => {
+          const rank = (s) => (s === 'idle' ? 0 : s === 'busy_job' ? 1 : 2);
+          return rank(a.state) - rank(b.state) || a.queue_depth - b.queue_depth;
+        })[0];
     if (!w) w = compat[0];
     const match = (w.recipes || []).find((r) => r.recipe_id === state.selectedRecipeId) || null;
     return { worker: w, match };
@@ -126,6 +132,7 @@
 
   function updateHeaderAndSidebar() {
     const online = state.workers.length;
+    const activeOnline = state.workers.filter((w) => w.state !== 'paused').length;
     const idleCount = state.workers.filter((w) => w.state === 'idle').length;
     const rCounts = computeOnlineRecipeCounts();
     const readyRecipes = Object.keys(rCounts).length;
@@ -134,10 +141,19 @@
     $('sideRecipeCount').textContent = `${readyRecipes} 套`;
 
     const chip = $('topOnlineChip');
-    chip.className = 'chip ' + (online > 0 ? (idleCount > 0 ? 'good' : 'warn') : 'bad');
-    $('topOnlineText').textContent = online > 0
-      ? `${online} 台显卡在线 · ${idleCount} 空闲`
-      : '暂无在线算力节点';
+    if (online === 0) {
+      chip.className = 'chip bad';
+      $('topOnlineText').textContent = '暂无在线算力节点';
+    } else if (idleCount > 0) {
+      chip.className = 'chip good';
+      $('topOnlineText').textContent = `${online} 台显卡在线 · ${idleCount} 空闲`;
+    } else if (activeOnline > 0) {
+      chip.className = 'chip warn';
+      $('topOnlineText').textContent = `${online} 台在线 · 繁忙可排队`;
+    } else {
+      chip.className = 'chip bad';
+      $('topOnlineText').textContent = `${online} 台在线 · 均已暂停`;
+    }
   }
 
   function renderRecipePills() {
@@ -156,33 +172,53 @@
     });
   }
 
+  function applyPreset(preset, updateParams = true) {
+    if (!preset) {
+      state.selectedPresetId = '';
+      state.loras = [];
+      renderLoraRows();
+      return;
+    }
+    state.selectedPresetId = preset.id;
+    state.loras = (preset.loras || []).map((x) => ({ name: x.name, strength: Number(x.strength) }));
+    if (updateParams) {
+      if (preset.steps) $('stepsInput').value = preset.steps;
+      if (preset.cfg) $('cfgInput').value = preset.cfg;
+      if (preset.style && [...$('styleSelect').options].some((o) => o.value === preset.style)) {
+        $('styleSelect').value = preset.style;
+      }
+    }
+    renderLoraRows();
+  }
+
   function selectRecipe(recipeId, applyDefaults = false) {
     state.selectedRecipeId = recipeId;
+    state.selectedPresetId = '';
     const rec = getRecipe(recipeId);
     renderRecipePills();
-    renderWorkerAndModelSelectors();
+    renderWorkerAndModelSelectors(applyDefaults);
 
     if (applyDefaults && rec) {
-      $('stepsInput').value = rec.default_steps;
-      $('cfgInput').value = rec.default_cfg;
       $('negInput').value = rec.default_negative || '';
       const sz = `${rec.default_width}x${rec.default_height}`;
       const sizeSel = $('sizeSelect');
       if ([...sizeSel.options].some((o) => o.value === sz)) sizeSel.value = sz;
-      if (rec.default_style && [...$('styleSelect').options].some((o) => o.value === rec.default_style)) {
-        $('styleSelect').value = rec.default_style;
-      }
       setLang(rec.default_lang || 'zh');
     }
   }
 
-  function renderWorkerAndModelSelectors() {
+  function renderWorkerAndModelSelectors(applyPresetDefaults = false) {
     const compat = getCompatibleWorkers(state.selectedRecipeId);
     const wSel = $('workerSelect');
     const prevW = state.selectedWorkerId;
-    wSel.innerHTML = `<option value="auto">⚡ 自动分配最优空闲节点（${compat.length} 台可用）</option>`;
+    const queueableCount = compat.filter((x) => x.state !== 'paused').length;
+    wSel.innerHTML = `<option value="auto">⚡ 自动分配 / 忙时自动排队（${queueableCount} 台可用）</option>`;
     compat.forEach((w) => {
-      const stLabel = w.state === 'idle' ? '空闲' : w.state === 'busy_job' ? `排队 ${w.queue_depth}` : w.state === 'busy_owner' ? '主人优先中' : '已暂停';
+      const stLabel =
+        w.state === 'idle' ? '空闲'
+        : w.state === 'busy_job' ? `渲染中 · 排队 ${w.queue_depth}`
+        : w.state === 'busy_owner' ? `主人用卡 · 可排队(${w.queue_depth})`
+        : '已暂停';
       const oll = w.ollama_ok ? ' · 带扩写' : '';
       const opt = document.createElement('option');
       opt.value = w.worker_id;
@@ -197,6 +233,36 @@
     }
 
     const { worker, match } = getTargetWorkerMatch();
+    state.maxLoras = worker ? (worker.max_loras || 4) : 4;
+
+    // Presets dropdown
+    const pSel = $('presetSelect');
+    const presets = (match && match.presets) ? match.presets : [];
+    pSel.innerHTML = '';
+    if (presets.length) {
+      presets.forEach((p) => {
+        const opt = document.createElement('option');
+        opt.value = p.id;
+        const lcnt = (p.loras || []).length;
+        opt.textContent = lcnt > 0 ? `${p.name} · ${lcnt} LoRA` : `${p.name} · 纯底模`;
+        pSel.appendChild(opt);
+      });
+      const existing = presets.find((p) => p.id === state.selectedPresetId);
+      if (existing && !applyPresetDefaults) {
+        pSel.value = existing.id;
+      } else {
+        pSel.value = presets[0].id;
+        applyPreset(presets[0], true);
+      }
+    } else {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = '默认标准参数';
+      pSel.appendChild(opt);
+      if (applyPresetDefaults) applyPreset(null, false);
+    }
+
+    // Model variants dropdown
     const mSel = $('modelSelect');
     const prevM = state.selectedModel;
     mSel.innerHTML = '';
@@ -221,14 +287,27 @@
       state.selectedModel = '';
     }
 
-    // Selected node badge & co-located Ollama status
+    // Node status & submit button copy
+    const canQueue = Boolean(worker && worker.state !== 'paused');
+    const willQueue = Boolean(worker && (worker.state === 'busy_job' || worker.state === 'busy_owner' || worker.queue_depth > 0));
     $('selectedNodeBadge').textContent = worker
-      ? (state.selectedWorkerId === 'auto' ? `自动 → ${worker.name}` : `指定：${worker.name}`)
+      ? (state.selectedWorkerId === 'auto' ? `自动 → ${worker.name}` : `指定：${worker.name}`) + ` · ≤${state.maxLoras} LoRA`
       : '无匹配节点';
 
-    const ollamaNode = worker && worker.ollama_ok
+    const genBtn = $('generateBtn');
+    if (!state.activeJobId) {
+      genBtn.disabled = !canQueue;
+      genBtn.textContent = !canQueue
+        ? '暂无可用节点'
+        : willQueue
+          ? `⏳ 加入队列排队出图（当前 ${worker.queue_depth} 单）`
+          : '🎨 提交算力出图';
+    }
+
+    // Co-located Ollama status
+    const ollamaNode = worker && worker.ollama_ok && worker.state !== 'paused'
       ? worker
-      : (state.selectedWorkerId === 'auto' ? state.workers.find((w) => w.ollama_ok && w.state !== 'paused' && w.state !== 'busy_owner') : null);
+      : (state.selectedWorkerId === 'auto' ? state.workers.find((w) => w.ollama_ok && w.state !== 'paused') : null);
 
     const ob = $('ollamaBadge');
     if (ollamaNode) {
@@ -243,13 +322,17 @@
       $('translateBtn').disabled = true;
     }
 
-    $('generateBtn').disabled = !worker;
     renderLoraRows();
   }
 
   $('workerSelect').addEventListener('change', (e) => {
     state.selectedWorkerId = e.target.value;
-    renderWorkerAndModelSelectors();
+    renderWorkerAndModelSelectors(true);
+  });
+  $('presetSelect').addEventListener('change', (e) => {
+    const { match } = getTargetWorkerMatch();
+    const p = (match?.presets || []).find((x) => x.id === e.target.value);
+    applyPreset(p || null, true);
   });
   $('modelSelect').addEventListener('change', (e) => {
     state.selectedModel = e.target.value;
@@ -294,7 +377,7 @@
     const btn = $('expandBtn');
     const orig = btn.textContent;
     btn.disabled = true;
-    btn.textContent = '⏳ 节点本地扩写中…';
+    btn.textContent = '⏳ 节点本地扩写中（忙时自动等待）…';
     try {
       const d = await api('./api/expand', {
         method: 'POST',
@@ -321,7 +404,7 @@
           tabs.appendChild(tb);
         });
         showVariant(0);
-        toast(`扩写完成（${d.worker_name} · ${d.elapsed_sec}s，已自动清显存）`);
+        toast(`扩写完成（${d.worker_name} · ${d.elapsed_sec}s，显存已清空）`);
       }
     } catch (err) {
       toast(err.message, 3600);
@@ -350,18 +433,29 @@
     }
   });
 
-  // ==================== Optional LoRAs ====================
+  // ==================== VRAM-Capped LoRAs ====================
   function renderLoraRows() {
     const { match } = getTargetWorkerMatch();
     const avail = (match && match.loras) ? match.loras : [];
+    const cap = state.maxLoras || 4;
+    if (state.loras.length > cap) state.loras = state.loras.slice(0, cap);
+
+    $('advFoldTitle').textContent = `高级选项（负向提示词 · 已绑 ${state.loras.length}/${cap} 个 LoRA）`;
+    $('loraLimitLabel').textContent = `已绑定 LoRA（当前显卡显存安全上限：${cap} 个）`;
+
     const box = $('loraContainer');
     box.innerHTML = '';
+    if (!state.loras.length) {
+      box.innerHTML = `<div style="font-size:12px;color:var(--faint);padding:6px 2px">当前为纯净底模直出（0 个额外 LoRA）</div>`;
+      return;
+    }
     state.loras.forEach((item, idx) => {
       const row = document.createElement('div');
       row.className = 'lora-row';
-      const opts = avail.map((n) => `<option value="${escHtml(n)}" ${n === item.name ? 'selected' : ''}>${escHtml(n)}</option>`).join('');
+      const optsList = avail.includes(item.name) ? avail : [item.name, ...avail];
+      const opts = optsList.map((n) => `<option value="${escHtml(n)}" ${n === item.name ? 'selected' : ''}>${escHtml(n)}</option>`).join('');
       row.innerHTML = `
-        <select>${opts || '<option value="">该节点无可匹配 LoRA</option>'}</select>
+        <select>${opts}</select>
         <input type="range" min="0" max="1.5" step="0.05" value="${item.strength}">
         <span class="mono" style="font-size:11px;text-align:right">${Number(item.strength).toFixed(2)}</span>
         <button type="button" class="btn sm icon-btn" style="width:28px;height:28px;min-height:28px">✕</button>
@@ -376,11 +470,18 @@
   }
 
   $('addLoraBtn').addEventListener('click', () => {
-    if (state.loras.length >= 3) return toast('单次最多挂载 3 个 LoRA');
+    const cap = state.maxLoras || 4;
+    if (state.loras.length >= cap) return toast(`当前显卡安全上限为 ${cap} 个 LoRA，防止爆显存`);
     const { match } = getTargetWorkerMatch();
     const avail = (match && match.loras) ? match.loras : [];
-    if (!avail.length) return toast('当前节点该配方下暂无推荐 LoRA');
-    state.loras.push({ name: avail[0], strength: 0.75 });
+    const next = avail.find((x) => !state.loras.some((l) => l.name === x));
+    if (!next) return toast('没有更多可添加的匹配 LoRA');
+    state.loras.push({ name: next, strength: 0.65 });
+    renderLoraRows();
+  });
+
+  $('clearLoraBtn').addEventListener('click', () => {
+    state.loras = [];
     renderLoraRows();
   });
 
@@ -412,12 +513,18 @@
         }),
       });
       toast('已收藏到提示词库');
-    } catch (err) {
-      toast(err.message);
-    }
+    } catch (err) { toast(err.message); }
   });
 
-  // ==================== Job Submission & Live Progress ====================
+  // ==================== Job Submission, Queueing & Cancel ====================
+  function finishJobPolling() {
+    clearInterval(state.activeJobTimer);
+    state.activeJobTimer = null;
+    state.activeJobId = null;
+    $('cancelJobBtn').style.display = 'none';
+    renderWorkerAndModelSelectors(false);
+  }
+
   function renderJobState(job) {
     if (!job || (state.activeJobId && job.job_id !== state.activeJobId)) return;
     const chip = $('jobStateChip');
@@ -426,10 +533,14 @@
     $('jobStageText').textContent = `${job.worker_name} · ${job.stage || job.state}${job.elapsed_sec ? ` (${job.elapsed_sec}s)` : ''}`;
 
     if (job.state === 'queued') {
+      $('cancelJobBtn').style.display = 'inline-flex';
+      $('cancelJobBtn').textContent = '✕ 取消排队';
       chip.className = 'chip warn';
-      chip.textContent = '排队中';
+      chip.textContent = job.queue_position > 0 ? `排队 · 前方 ${job.queue_position} 单` : '排队首位';
       meter.classList.add('indeterminate');
     } else if (job.state === 'running') {
+      $('cancelJobBtn').style.display = 'inline-flex';
+      $('cancelJobBtn').textContent = '✕ 中止任务';
       chip.className = 'chip accent';
       chip.textContent = job.max_steps ? `${job.step}/${job.max_steps} 步` : '出图中';
       if (job.percent > 0) {
@@ -439,9 +550,7 @@
         meter.classList.add('indeterminate');
       }
     } else if (job.state === 'done') {
-      clearInterval(state.activeJobTimer);
-      state.activeJobTimer = null;
-      $('generateBtn').disabled = false;
+      finishJobPolling();
       chip.className = 'chip good';
       chip.textContent = `完成 · ${job.elapsed_sec}s`;
       meter.classList.remove('indeterminate');
@@ -465,14 +574,20 @@
           can_delete: true,
         }));
         $('previewMeta').style.display = 'flex';
-        $('previewInfoText').textContent = `${job.worker_name} · ${job.recipe_name} · ${job.meta.width}×${job.meta.height} · seed ${job.meta.seed}`;
+        const lcnt = (job.meta.loras || []).length;
+        $('previewInfoText').textContent = `${job.worker_name} · ${job.recipe_name}${lcnt ? ` (${lcnt} LoRA)` : ''} · ${job.meta.width}×${job.meta.height} · seed ${job.meta.seed}`;
         $('downloadBtn').href = img.url;
         $('downloadBtn').download = img.filename;
       }
+    } else if (job.state === 'cancelled') {
+      finishJobPolling();
+      chip.className = 'chip';
+      chip.textContent = '已取消';
+      meter.classList.remove('indeterminate');
+      bar.style.width = '0%';
+      $('jobStageText').textContent = '已取消排队任务';
     } else if (job.state === 'error') {
-      clearInterval(state.activeJobTimer);
-      state.activeJobTimer = null;
-      $('generateBtn').disabled = false;
+      finishJobPolling();
       chip.className = 'chip bad';
       chip.textContent = '失败';
       meter.classList.remove('indeterminate');
@@ -481,6 +596,15 @@
       toast(job.error || '出图失败', 4000);
     }
   }
+
+  $('cancelJobBtn').addEventListener('click', async () => {
+    if (!state.activeJobId) return;
+    try {
+      const d = await api(`./api/jobs/${encodeURIComponent(state.activeJobId)}/cancel`, { method: 'POST' });
+      renderJobState(d.job);
+      toast('已取消任务');
+    } catch (err) { toast(err.message); }
+  });
 
   async function submitGenerate(forceRandomSeed = false) {
     const prompt = $('promptInput').value.trim();
@@ -492,13 +616,14 @@
     $('jobMeter').classList.add('indeterminate');
     $('jobStateChip').className = 'chip accent';
     $('jobStateChip').textContent = '派单中';
-    $('jobStageText').textContent = '正在提交任务到算力调度中心…';
+    $('jobStageText').textContent = '正在提交任务到算力调度队列…';
 
     try {
       const d = await api('./api/generate', {
         method: 'POST',
         body: JSON.stringify({
           recipe_id: state.selectedRecipeId,
+          preset_id: state.selectedPresetId,
           worker_id: state.selectedWorkerId,
           model_name: state.selectedModel,
           prompt,
@@ -523,7 +648,7 @@
         } catch {}
       }, 2200);
     } catch (err) {
-      $('generateBtn').disabled = false;
+      finishJobPolling();
       $('jobMeter').classList.remove('indeterminate');
       $('jobStateChip').className = 'chip bad';
       $('jobStateChip').textContent = '提交失败';
@@ -546,8 +671,8 @@
     state.workers.forEach((w) => {
       const stMap = {
         idle: ['good', '空闲接单'],
-        busy_job: ['accent', '正在出图'],
-        busy_owner: ['warn', '主人优先避让'],
+        busy_job: ['accent', '正在出图（可排队）'],
+        busy_owner: ['warn', '主人用卡（可排队）'],
         paused: ['bad', '已暂停接单'],
       };
       const [cls, txt] = stMap[w.state] || ['', w.state];
@@ -570,9 +695,9 @@
           <span class="chip ${cls}"><i class="sdot"></i>${txt}</span>
         </div>
         <div class="node-specs">
-          <div class="spec-box"><div class="k">显卡</div><div class="v" title="${escHtml(w.gpu_name)}">${escHtml(w.gpu_name)}</div></div>
+          <div class="spec-box"><div class="k">显卡 / LoRA上限</div><div class="v" title="${escHtml(w.gpu_name)}">${escHtml(w.gpu_name)} · ≤${w.max_loras || 4}</div></div>
           <div class="spec-box"><div class="k">剩余显存</div><div class="v mono">${w.vram_free_gb} / ${w.vram_total_gb}G</div></div>
-          <div class="spec-box"><div class="k">队列 / 累计</div><div class="v mono">${w.queue_depth} 队 · ${w.jobs_completed} 张</div></div>
+          <div class="spec-box"><div class="k">当前排队 / 累计</div><div class="v mono">${w.queue_depth}/${w.max_queue || 12} 队 · ${w.jobs_completed} 张</div></div>
         </div>
         <div class="tag-wrap">${recipesHtml}${ollHtml}</div>
         <div class="actions-row" style="justify-content:flex-end;margin-top:auto">
@@ -586,7 +711,7 @@
         if ((w.recipes || []).length && !(w.recipes || []).some((r) => r.recipe_id === state.selectedRecipeId)) {
           selectRecipe(w.recipes[0].recipe_id, true);
         } else {
-          renderWorkerAndModelSelectors();
+          renderWorkerAndModelSelectors(true);
         }
         switchView('studio');
         toast(`已指定节点：${w.name}`);
@@ -615,7 +740,7 @@
       state.workers = d.workers || [];
       updateHeaderAndSidebar();
       renderRecipePills();
-      renderWorkerAndModelSelectors();
+      renderWorkerAndModelSelectors(false);
       renderNodesView();
     } catch {}
   }
@@ -752,7 +877,7 @@
     const hubUrl = getHubBaseUrl();
     const keyPart = state.latestKey ? ` --key "${state.latestKey}"` : ' --key "填你生成的cpw_密钥"';
     const namePart = ` --name "${state.latestKeyLabel || '我的主力显卡'}"`;
-    $('workerCmdBox').textContent = `python comfy_worker.py --hub "${hubUrl}"${keyPart}${namePart}`;
+    $('workerCmdBox').textContent = `python comfy_worker.py --hub "${hubUrl}"${keyPart}${namePart} --exclude-loras "private_face,my_lora"`;
   }
 
   async function loadWorkerKeys() {
@@ -820,7 +945,7 @@
         state.workers = d.workers || [];
         updateHeaderAndSidebar();
         renderRecipePills();
-        renderWorkerAndModelSelectors();
+        renderWorkerAndModelSelectors(false);
         if ($('view-nodes').classList.contains('active')) renderNodesView();
       } catch {}
     });
