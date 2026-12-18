@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ComfyParty · 共享算力画室</title>
+  <link rel="stylesheet" href="./static/agy-ui.css">
+  <link rel="stylesheet" href="./static/app.css">
+  <script src="./static/agy-ui-theme.js"></script>
+</head>
+<body>
+<div class="app">
+  <aside class="side glass">
+    <div class="brand">
+      <div class="brand-mark">CP</div>
+      <div>
+        <div class="brand-name" id="brandName">ComfyParty</div>
+        <div class="brand-sub">SHARED GPU STUDIO</div>
+      </div>
+    </div>
+
+    <nav class="nav" id="mainNav">
+      <button class="nav-item active" data-view="studio">🎨 生图工坊</button>
+      <button class="nav-item" data-view="nodes">🖥 算力节点</button>
+      <button class="nav-item" data-view="gallery">🖼 共享画廊</button>
+      <button class="nav-item" data-view="favorites">★ 提示词库</button>
+      <button class="nav-item" data-view="contribute">⚡ 贡献算力</button>
+    </nav>
+
+    <div class="side-foot">
+      <div class="side-stat"><span>在线显卡</span><strong class="mono" id="sideOnlineCount">0 台</strong></div>
+      <div class="side-stat"><span>可用配方</span><strong class="mono" id="sideRecipeCount">0 套</strong></div>
+      <div class="side-stat"><span>图床占用</span><strong class="mono" id="sideStorage">--</strong></div>
+    </div>
+  </aside>
+
+  <main class="content">
+    <div class="wrap">
+      <header class="top glass">
+        <div class="top-left">
+          <h1 class="page-title" id="pageTitle">生图工坊</h1>
+          <span class="chip" id="topOnlineChip"><i class="sdot"></i><span id="topOnlineText">连接中…</span></span>
+          <span class="chip" id="topUserChip">👤 --</span>
+        </div>
+        <div class="top-right">
+          <a class="btn sm" id="portalBackBtn" href="#" style="display:none">← 返回小锅饭</a>
+          <button class="btn sm" id="logoutBtn" style="display:none">退出</button>
+          <button class="btn icon-btn" id="helpBtn" title="使用与安全说明">?</button>
+          <button class="btn icon-btn" id="themeBtn" title="切换日/夜主题">◐</button>
+        </div>
+      </header>
+
+      <!-- ==================== VIEW 1: 生图工坊 ==================== -->
+      <section class="view-panel active" id="view-studio">
+        <div class="workspace-grid">
+          <div class="col-stack">
+            <!-- 模型与算力节点选择 -->
+            <div class="card glass">
+              <div class="card-head">
+                <h2 class="card-title">模型配方与算力节点</h2>
+                <span class="chip accent" id="selectedNodeBadge">自动派单</span>
+              </div>
+              <div class="recipe-pills" id="recipePills"></div>
+
+              <div class="params-grid" style="margin-top:12px">
+                <div class="field">
+                  <label>算力节点</label>
+                  <select id="workerSelect">
+                    <option value="auto">⚡ 自动分配空闲节点</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>底模变体</label>
+                  <select id="modelSelect"></select>
+                </div>
+              </div>
+            </div>
+
+            <!-- 同机 Ollama 扩写 -->
+            <div class="card glass">
+              <div class="card-head">
+                <h2 class="card-title">自然语言扩写</h2>
+                <span class="chip" id="ollamaBadge"><i class="sdot"></i><span>检测中</span></span>
+              </div>
+
+              <div class="field">
+                <textarea id="ideaInput" rows="3" placeholder="输入简短中文想法，例如：雨夜霓虹天桥，撑透明伞的短发女生回眸，电影氛围感"></textarea>
+              </div>
+
+              <div class="quick-ideas" style="margin-top:8px">
+                <button class="idea-pill" data-idea="夕阳下的京都湖畔木亭，长发御姐穿米白蕾丝长裙，枫叶木漏日">京都夕阳</button>
+                <button class="idea-pill" data-idea="午后咖啡馆窗边自然光，黑长直女生托腮微笑，35mm胶片人像">咖啡馆胶片</button>
+                <button class="idea-pill" data-idea="赛博霓虹雨夜东京天桥，短发少女撑透明伞回眸，青红光影">霓虹雨夜</button>
+                <button class="idea-pill" data-idea="雪后古风庭院红梅树下，汉服少女执油纸伞，漫天飞雪">雪夜红梅</button>
+              </div>
+
+              <div class="params-grid g3" style="margin-top:10px">
+                <div class="field">
+                  <label>画风倾向</label>
+                  <select id="styleSelect"></select>
+                </div>
+                <div class="field">
+                  <label>输出语言</label>
+                  <div class="seg" id="langSeg">
+                    <button type="button" class="active" data-lang="zh">纯中文</button>
+                    <button type="button" data-lang="en">英文+校对</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label>方案数量</label>
+                  <div class="seg" id="varSeg">
+                    <button type="button" class="active" data-var="1">1 条</button>
+                    <button type="button" data-var="3">3 条</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="actions-row" style="margin-top:10px">
+                <button class="btn primary grow" id="expandBtn">✨ 同机 Ollama 扩写</button>
+                <button class="btn" id="translateBtn">🔍 中文核对</button>
+              </div>
+            </div>
+
+            <!-- 最终提示词与参数 -->
+            <div class="card glass">
+              <div class="card-head">
+                <h2 class="card-title">生图提示词与参数</h2>
+                <div class="actions-row">
+                  <button class="btn sm" id="saveFavBtn">★ 收藏</button>
+                  <button class="btn sm" id="copyPromptBtn">复制</button>
+                </div>
+              </div>
+
+              <div class="variant-bar" id="variantBar" style="display:none">
+                <div class="seg" id="variantTabs"></div>
+                <span class="mono" style="font-size:11px;color:var(--faint)" id="expandElapsed"></span>
+              </div>
+
+              <div class="field">
+                <textarea id="promptInput" rows="5" placeholder="可直接手写中/英文提示词，或点击上方「同机 Ollama 扩写」自动生成"></textarea>
+              </div>
+              <div class="back-tr-box" id="backTrBox" style="display:none"></div>
+
+              <div class="params-grid g3" style="margin-top:12px">
+                <div class="field">
+                  <label>画面尺寸</label>
+                  <select id="sizeSelect">
+                    <option value="1024x1536">1024×1536 (2:3 竖图高清)</option>
+                    <option value="1024x1344">1024×1344 (3:4 竖图)</option>
+                    <option value="896x1280">896×1280 (极速竖图)</option>
+                    <option value="1024x1024">1024×1024 (1:1 正方)</option>
+                    <option value="1344x1024">1344×1024 (4:3 横图)</option>
+                    <option value="1536x1024">1536×1024 (3:2 宽屏)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>采样步数</label>
+                  <input id="stepsInput" type="number" min="4" max="40" value="12">
+                </div>
+                <div class="field">
+                  <label>引导系数 (CFG)</label>
+                  <input id="cfgInput" type="number" min="1" max="12" step="0.5" value="1">
+                </div>
+              </div>
+
+              <div class="params-grid" style="margin-top:10px;align-items:end">
+                <div class="field">
+                  <label>随机种子</label>
+                  <div class="seed-row">
+                    <input id="seedInput" type="number" placeholder="0 = 每次随机" value="0">
+                    <button class="btn sm" id="randSeedBtn" title="随机种子">🎲</button>
+                  </div>
+                </div>
+                <div class="field" style="justify-content:flex-end;padding-bottom:6px">
+                  <label class="switch">
+                    <input type="checkbox" id="publicToggle" checked>
+                    <span class="track"></span>
+                    <span>成品公开到共享画廊</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="actions-row" style="margin-top:14px">
+                <button class="btn primary grow" id="generateBtn">🎨 提交算力出图</button>
+              </div>
+            </div>
+
+            <!-- 高级折叠：负向提示词 & LoRA -->
+            <details class="card glass fold">
+              <summary><span>高级选项（负向提示词与可选 LoRA）</span></summary>
+              <div class="fold-body">
+                <div class="field">
+                  <label>负向提示词</label>
+                  <textarea id="negInput" rows="2"></textarea>
+                </div>
+                <div class="field" style="margin-top:10px">
+                  <label>
+                    <span>可选 LoRA（最多 3 个）</span>
+                    <button class="btn sm" type="button" id="addLoraBtn">+ 添加 LoRA</button>
+                  </label>
+                  <div id="loraContainer"></div>
+                </div>
+              </div>
+            </details>
+          </div>
+
+          <!-- 右侧：实时出图舞台 -->
+          <div class="col-stack">
+            <div class="card glass">
+              <div class="card-head">
+                <h2 class="card-title">实时预览</h2>
+                <span class="chip" id="jobStateChip">待命</span>
+              </div>
+
+              <div class="meter" id="jobMeter" style="margin-bottom:10px"><i id="jobMeterBar"></i></div>
+              <div style="font-size:12px;color:var(--dim);margin-bottom:10px;min-height:18px" id="jobStageText">选择模型与节点后点击「提交算力出图」</div>
+
+              <div class="preview-stage" id="previewStage">
+                <div class="preview-empty">暂无成品图，提交任务后这里会实时显示采样进度与成图</div>
+              </div>
+
+              <div class="preview-meta" id="previewMeta" style="display:none">
+                <span class="mono" id="previewInfoText"></span>
+                <div class="actions-row">
+                  <button class="btn sm" id="rerollBtn">🎲 同词换种再抽</button>
+                  <a class="btn sm primary" id="downloadBtn" href="#" download>⬇ 下载原图</a>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 2: 算力节点 ==================== -->
+      <section class="view-panel" id="view-nodes">
+        <div class="card glass" style="margin-bottom:14px">
+          <div class="card-head" style="margin-bottom:0">
+            <h2 class="card-title">在线算力池</h2>
+            <div class="actions-row">
+              <button class="btn sm" id="refreshNodesBtn">刷新状态</button>
+              <button class="btn sm primary" id="goContributeBtn">+ 接入我的显卡</button>
+            </div>
+          </div>
+        </div>
+        <div class="nodes-grid" id="nodesGrid"></div>
+      </section>
+
+      <!-- ==================== VIEW 3: 共享画廊 ==================== -->
+      <section class="view-panel" id="view-gallery">
+        <div class="card glass" style="margin-bottom:14px">
+          <div class="card-head" style="margin-bottom:0">
+            <div class="actions-row">
+              <div class="seg" id="galleryScopeSeg">
+                <button type="button" class="active" data-scope="all">全部共享</button>
+                <button type="button" data-scope="mine">只看我的</button>
+              </div>
+              <span class="chip" id="galleryStorageChip">--</span>
+            </div>
+            <button class="btn sm" id="refreshGalleryBtn">刷新画廊</button>
+          </div>
+        </div>
+        <div class="gallery-grid" id="galleryGrid"></div>
+      </section>
+
+      <!-- ==================== VIEW 4: 提示词库 ==================== -->
+      <section class="view-panel" id="view-favorites">
+        <div class="fav-list" id="favList"></div>
+      </section>
+
+      <!-- ==================== VIEW 5: 贡献算力 ==================== -->
+      <section class="view-panel" id="view-contribute">
+        <div class="workspace-grid">
+          <div class="col-stack">
+            <div class="card glass">
+              <div class="card-head">
+                <h2 class="card-title">1. 生成节点接入密钥</h2>
+              </div>
+              <div class="actions-row">
+                <input id="newKeyLabel" type="text" placeholder="节点昵称（例如：阿泽的4070Ti）" style="flex:1;min-width:160px">
+                <button class="btn primary" id="createKeyBtn">生成密钥</button>
+              </div>
+              <div id="freshKeyBox" style="display:none;margin-top:12px">
+                <div class="chip good" style="margin-bottom:6px">密钥仅展示这一次，请立即复制保存</div>
+                <div class="code-box" id="freshKeyVal"></div>
+              </div>
+
+              <div style="margin-top:14px;overflow-x:auto">
+                <table class="key-table">
+                  <thead>
+                    <tr>
+                      <th style="width:28%">节点昵称</th>
+                      <th style="width:24%">密钥前缀</th>
+                      <th style="width:18%">已出图</th>
+                      <th style="width:16%">状态</th>
+                      <th style="width:14%">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="keysTbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div class="col-stack">
+            <div class="card glass">
+              <div class="card-head">
+                <h2 class="card-title">2. 一行命令上线（零依赖，无需公网 IP）</h2>
+                <a class="btn sm primary" href="./api/worker-script" download="comfy_worker.py">⬇ 下载 comfy_worker.py</a>
+              </div>
+              <div class="code-box" id="workerCmdBox"></div>
+              <div class="actions-row" style="margin-top:10px">
+                <button class="btn sm" id="copyWorkerCmdBtn">复制启动命令</button>
+                <button class="btn sm" id="copyCheckCmdBtn">复制模型自检命令</button>
+              </div>
+            </div>
+
+            <div class="card glass">
+              <div class="card-head">
+                <h2 class="card-title">3. 节点主人权益与安全底线</h2>
+              </div>
+              <ul class="help-list">
+                <li><strong>不用下载新模型</strong>：Worker 启动自动扫描本机已有 ComfyUI 底模，能跑哪套亮哪套；也可用 <code>--only-recipes</code> 指定只开放部分模型。</li>
+                <li><strong>主人绝对优先</strong>：当你自己在本机 ComfyUI 画图、或打游戏导致 GPU 占用 ≥ 65% / 显存不足时，节点自动暂停让路。</li>
+                <li><strong>本地硬白名单</strong>：网页端不能上传任意工作流，Worker 本机硬编码安全节点白名单，自动拒绝一切陌生/高危节点，且无法读取你电脑任何文件。</li>
+                <li><strong>同机 Ollama 扩写</strong>：若本机开了 Ollama，扩写完立即传 <code>keep_alive: 0</code> 释放全部显存；不愿共享扩写加 <code>--no-ollama</code> 即可。</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <footer class="credit">Made with 🦴 by 聪明绝顶二狗子</footer>
+    </div>
+  </main>
+</div>
+
+<!-- 帮助弹窗 -->
+<dialog class="modal" id="helpDialog">
+  <div class="modal-head">
+    <h3>使用与安全说明</h3>
+    <button class="btn icon-btn" data-close="helpDialog">✕</button>
+  </div>
+  <div class="modal-body">
+    <ul class="help-list">
+      <li><strong>自动派单 vs 指定显卡</strong>：选好模型配方后默认自动挑最空闲的显卡；也可以点名使用某位群友的显卡和其本机底模变体。</li>
+      <li><strong>同机扩写不串台</strong>：点击「同机 Ollama 扩写」会直接调用目标算力节点本机的 Ollama，扩完立刻清空显存，不影响紧接着生图。</li>
+      <li><strong>MOSS / Qwen 原生中文</strong>：MOSS 二次元、MOSS 胶片和 Qwen-Image 默认用纯中文提示词直出；Krea2 / Z-Image / SDXL 建议选「英文+校对」同时查看中文直译。</li>
+      <li><strong>安全底线</strong>：服务端与贡献端均启用严格节点白名单，绝不执行外部未知 ComfyUI 节点；中转图床会按设定周期自动滚动清理。</li>
+    </ul>
+  </div>
+</dialog>
+
+<!-- 大图灯箱弹窗 -->
+<dialog class="modal wide" id="lightboxDialog">
+  <div class="modal-head">
+    <h3 id="lbTitle">成品详情</h3>
+    <button class="btn icon-btn" data-close="lightboxDialog">✕</button>
+  </div>
+  <div class="modal-body">
+    <div class="lightbox-grid">
+      <img class="lightbox-img" id="lbImg" src="" alt="">
+      <div class="col-stack">
+        <div class="tag-wrap" id="lbTags"></div>
+        <div class="field">
+          <label>提示词</label>
+          <textarea id="lbPrompt" rows="7" readonly></textarea>
+        </div>
+        <div class="actions-row">
+          <button class="btn primary grow" id="lbReuseBtn">复用提示词去生图</button>
+          <a class="btn" id="lbDownloadBtn" href="#" download>⬇ 原图</a>
+          <button class="btn danger sm" id="lbDeleteBtn" style="display:none">删除</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<div class="toast glass" id="toast"></div>
+<script src="./static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,885 @@
+/* ComfyParty Web Frontend — Relative-path SPA with SSE live updates */
+(function () {
+  const state = {
+    boot: null,
+    workers: [],
+    recipes: [],
+    selectedRecipeId: '',
+    selectedWorkerId: 'auto',
+    selectedModel: '',
+    selectedLang: 'zh',
+    variantsCount: 1,
+    expandedVariants: [],
+    activeVariantIdx: 0,
+    loras: [],
+    activeJobId: null,
+    activeJobTimer: null,
+    galleryScope: 'all',
+    galleryItems: [],
+    favorites: [],
+    latestKey: '',
+    latestKeyLabel: '我的显卡节点',
+    lightboxItem: null,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function toast(msg, ms = 2600) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.remove('show'), ms);
+  }
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      credentials: 'same-origin',
+      headers: opts.body ? { 'Content-Type': 'application/json', ...(opts.headers || {}) } : (opts.headers || {}),
+      ...opts,
+    });
+    const text = await res.text();
+    let data = {};
+    try { data = JSON.parse(text); } catch { data = { error: text || `HTTP ${res.status}` }; }
+    if (res.status === 401 && data.login_url) {
+      toast('登录态已失效，正在跳转登录…');
+      setTimeout(() => { location.href = data.login_url; }, 900);
+      throw new Error(data.message || '请先登录');
+    }
+    if (!res.ok) throw new Error(data.error || data.message || `请求失败 (${res.status})`);
+    return data;
+  }
+
+  function escHtml(s) {
+    return String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function getHubBaseUrl() {
+    let url = window.location.origin + window.location.pathname;
+    if (url.endsWith('/index.html')) url = url.slice(0, -'/index.html'.length);
+    return url.replace(/\/+$/, '');
+  }
+
+  // ==================== Navigation & Dialogs ====================
+  const VIEW_TITLES = {
+    studio: '生图工坊',
+    nodes: '算力节点',
+    gallery: '共享画廊',
+    favorites: '提示词库',
+    contribute: '贡献算力',
+  };
+
+  function switchView(name) {
+    document.querySelectorAll('#mainNav .nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
+    document.querySelectorAll('.view-panel').forEach((p) => p.classList.toggle('active', p.id === `view-${name}`));
+    $('pageTitle').textContent = VIEW_TITLES[name] || 'ComfyParty';
+    if (name === 'nodes') renderNodesView();
+    if (name === 'gallery') loadGallery();
+    if (name === 'favorites') loadFavorites();
+    if (name === 'contribute') loadWorkerKeys();
+  }
+
+  document.querySelectorAll('#mainNav .nav-item').forEach((b) => {
+    b.addEventListener('click', () => switchView(b.dataset.view));
+  });
+
+  $('themeBtn').addEventListener('click', () => window.AgyTheme.cycle());
+  $('helpBtn').addEventListener('click', () => $('helpDialog').showModal());
+  $('goContributeBtn').addEventListener('click', () => switchView('contribute'));
+
+  document.querySelectorAll('[data-close]').forEach((btn) => {
+    btn.addEventListener('click', () => $(btn.dataset.close).close());
+  });
+  ['helpDialog', 'lightboxDialog'].forEach((id) => {
+    $(id).addEventListener('click', (e) => { if (e.target === $(id)) $(id).close(); });
+  });
+
+  // ==================== Recipes & Workers Sync ====================
+  function computeOnlineRecipeCounts() {
+    const counts = {};
+    state.workers.forEach((w) => {
+      (w.recipes || []).forEach((r) => {
+        counts[r.recipe_id] = (counts[r.recipe_id] || 0) + 1;
+      });
+    });
+    return counts;
+  }
+
+  function getRecipe(id) {
+    return state.recipes.find((r) => r.id === id) || state.recipes[0];
+  }
+
+  function getCompatibleWorkers(recipeId) {
+    return state.workers.filter((w) => (w.recipes || []).some((r) => r.recipe_id === recipeId));
+  }
+
+  function getTargetWorkerMatch() {
+    const compat = getCompatibleWorkers(state.selectedRecipeId);
+    if (!compat.length) return { worker: null, match: null };
+    let w = state.selectedWorkerId !== 'auto'
+      ? compat.find((x) => x.worker_id === state.selectedWorkerId)
+      : compat.find((x) => x.state === 'idle') || compat[0];
+    if (!w) w = compat[0];
+    const match = (w.recipes || []).find((r) => r.recipe_id === state.selectedRecipeId) || null;
+    return { worker: w, match };
+  }
+
+  function updateHeaderAndSidebar() {
+    const online = state.workers.length;
+    const idleCount = state.workers.filter((w) => w.state === 'idle').length;
+    const rCounts = computeOnlineRecipeCounts();
+    const readyRecipes = Object.keys(rCounts).length;
+
+    $('sideOnlineCount').textContent = `${online} 台`;
+    $('sideRecipeCount').textContent = `${readyRecipes} 套`;
+
+    const chip = $('topOnlineChip');
+    chip.className = 'chip ' + (online > 0 ? (idleCount > 0 ? 'good' : 'warn') : 'bad');
+    $('topOnlineText').textContent = online > 0
+      ? `${online} 台显卡在线 · ${idleCount} 空闲`
+      : '暂无在线算力节点';
+  }
+
+  function renderRecipePills() {
+    const counts = computeOnlineRecipeCounts();
+    const box = $('recipePills');
+    box.innerHTML = '';
+    state.recipes.forEach((rec) => {
+      const cnt = counts[rec.id] || 0;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'recipe-pill' + (state.selectedRecipeId === rec.id ? ' active' : '') + (cnt === 0 ? ' offline' : '');
+      btn.innerHTML = `<span>${escHtml(rec.name)}</span><span class="cnt">${cnt}</span>`;
+      btn.title = rec.description || '';
+      btn.addEventListener('click', () => selectRecipe(rec.id, true));
+      box.appendChild(btn);
+    });
+  }
+
+  function selectRecipe(recipeId, applyDefaults = false) {
+    state.selectedRecipeId = recipeId;
+    const rec = getRecipe(recipeId);
+    renderRecipePills();
+    renderWorkerAndModelSelectors();
+
+    if (applyDefaults && rec) {
+      $('stepsInput').value = rec.default_steps;
+      $('cfgInput').value = rec.default_cfg;
+      $('negInput').value = rec.default_negative || '';
+      const sz = `${rec.default_width}x${rec.default_height}`;
+      const sizeSel = $('sizeSelect');
+      if ([...sizeSel.options].some((o) => o.value === sz)) sizeSel.value = sz;
+      if (rec.default_style && [...$('styleSelect').options].some((o) => o.value === rec.default_style)) {
+        $('styleSelect').value = rec.default_style;
+      }
+      setLang(rec.default_lang || 'zh');
+    }
+  }
+
+  function renderWorkerAndModelSelectors() {
+    const compat = getCompatibleWorkers(state.selectedRecipeId);
+    const wSel = $('workerSelect');
+    const prevW = state.selectedWorkerId;
+    wSel.innerHTML = `<option value="auto">⚡ 自动分配最优空闲节点（${compat.length} 台可用）</option>`;
+    compat.forEach((w) => {
+      const stLabel = w.state === 'idle' ? '空闲' : w.state === 'busy_job' ? `排队 ${w.queue_depth}` : w.state === 'busy_owner' ? '主人优先中' : '已暂停';
+      const oll = w.ollama_ok ? ' · 带扩写' : '';
+      const opt = document.createElement('option');
+      opt.value = w.worker_id;
+      opt.textContent = `${w.name} (${w.gpu_name} · ${stLabel}${oll})`;
+      wSel.appendChild(opt);
+    });
+    if (prevW !== 'auto' && compat.some((x) => x.worker_id === prevW)) {
+      wSel.value = prevW;
+    } else {
+      state.selectedWorkerId = 'auto';
+      wSel.value = 'auto';
+    }
+
+    const { worker, match } = getTargetWorkerMatch();
+    const mSel = $('modelSelect');
+    const prevM = state.selectedModel;
+    mSel.innerHTML = '';
+    if (match && match.models && match.models.length) {
+      match.models.forEach((m) => {
+        const opt = document.createElement('option');
+        opt.value = m;
+        opt.textContent = m;
+        mSel.appendChild(opt);
+      });
+      if (prevM && match.models.includes(prevM)) {
+        mSel.value = prevM;
+      } else {
+        state.selectedModel = match.default_model || match.models[0];
+        mSel.value = state.selectedModel;
+      }
+    } else {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = '暂无支持该配方的在线节点';
+      mSel.appendChild(opt);
+      state.selectedModel = '';
+    }
+
+    // Selected node badge & co-located Ollama status
+    $('selectedNodeBadge').textContent = worker
+      ? (state.selectedWorkerId === 'auto' ? `自动 → ${worker.name}` : `指定：${worker.name}`)
+      : '无匹配节点';
+
+    const ollamaNode = worker && worker.ollama_ok
+      ? worker
+      : (state.selectedWorkerId === 'auto' ? state.workers.find((w) => w.ollama_ok && w.state !== 'paused' && w.state !== 'busy_owner') : null);
+
+    const ob = $('ollamaBadge');
+    if (ollamaNode) {
+      ob.className = 'chip good';
+      ob.innerHTML = `<i class="sdot"></i><span>${escHtml(ollamaNode.name)} · ${escHtml(ollamaNode.ollama_models[0].name)}</span>`;
+      $('expandBtn').disabled = false;
+      $('translateBtn').disabled = false;
+    } else {
+      ob.className = 'chip warn';
+      ob.innerHTML = `<i class="sdot"></i><span>当前节点未开 Ollama</span>`;
+      $('expandBtn').disabled = true;
+      $('translateBtn').disabled = true;
+    }
+
+    $('generateBtn').disabled = !worker;
+    renderLoraRows();
+  }
+
+  $('workerSelect').addEventListener('change', (e) => {
+    state.selectedWorkerId = e.target.value;
+    renderWorkerAndModelSelectors();
+  });
+  $('modelSelect').addEventListener('change', (e) => {
+    state.selectedModel = e.target.value;
+  });
+
+  // ==================== Language & Variants ====================
+  function setLang(lang) {
+    state.selectedLang = lang === 'en' ? 'en' : 'zh';
+    document.querySelectorAll('#langSeg button').forEach((b) => b.classList.toggle('active', b.dataset.lang === state.selectedLang));
+  }
+  document.querySelectorAll('#langSeg button').forEach((b) => {
+    b.addEventListener('click', () => setLang(b.dataset.lang));
+  });
+  document.querySelectorAll('#varSeg button').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.variantsCount = Number(b.dataset.var) || 1;
+      document.querySelectorAll('#varSeg button').forEach((x) => x.classList.toggle('active', x === b));
+    });
+  });
+
+  document.querySelectorAll('.idea-pill').forEach((b) => {
+    b.addEventListener('click', () => { $('ideaInput').value = b.dataset.idea || ''; });
+  });
+
+  function showVariant(idx) {
+    const v = state.expandedVariants[idx];
+    if (!v) return;
+    state.activeVariantIdx = idx;
+    $('promptInput').value = v.text || '';
+    if (v.zh_preview) {
+      $('backTrBox').style.display = 'block';
+      $('backTrBox').textContent = `中文直译核对：${v.zh_preview}`;
+    } else {
+      $('backTrBox').style.display = 'none';
+    }
+    document.querySelectorAll('#variantTabs button').forEach((b, i) => b.classList.toggle('active', i === idx));
+  }
+
+  $('expandBtn').addEventListener('click', async () => {
+    const idea = $('ideaInput').value.trim();
+    if (!idea) return toast('请先输入简短中文想法');
+    const btn = $('expandBtn');
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '⏳ 节点本地扩写中…';
+    try {
+      const d = await api('./api/expand', {
+        method: 'POST',
+        body: JSON.stringify({
+          idea,
+          recipe_id: state.selectedRecipeId,
+          worker_id: state.selectedWorkerId,
+          style: $('styleSelect').value,
+          lang: state.selectedLang,
+          variants: state.variantsCount,
+        }),
+      });
+      state.expandedVariants = d.variants || [];
+      if (state.expandedVariants.length) {
+        $('variantBar').style.display = 'flex';
+        $('expandElapsed').textContent = `${d.worker_name} · ${d.elapsed_sec}s`;
+        const tabs = $('variantTabs');
+        tabs.innerHTML = '';
+        state.expandedVariants.forEach((_, i) => {
+          const tb = document.createElement('button');
+          tb.type = 'button';
+          tb.textContent = `方案 ${i + 1}`;
+          tb.addEventListener('click', () => showVariant(i));
+          tabs.appendChild(tb);
+        });
+        showVariant(0);
+        toast(`扩写完成（${d.worker_name} · ${d.elapsed_sec}s，已自动清显存）`);
+      }
+    } catch (err) {
+      toast(err.message, 3600);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  });
+
+  $('translateBtn').addEventListener('click', async () => {
+    const text = $('promptInput').value.trim();
+    if (!text) return toast('提示词为空');
+    const btn = $('translateBtn');
+    btn.disabled = true;
+    try {
+      const d = await api('./api/translate', {
+        method: 'POST',
+        body: JSON.stringify({ text, target: 'zh', worker_id: state.selectedWorkerId }),
+      });
+      $('backTrBox').style.display = 'block';
+      $('backTrBox').textContent = `中文直译核对（${d.worker_name}）：${d.text}`;
+    } catch (err) {
+      toast(err.message, 3400);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // ==================== Optional LoRAs ====================
+  function renderLoraRows() {
+    const { match } = getTargetWorkerMatch();
+    const avail = (match && match.loras) ? match.loras : [];
+    const box = $('loraContainer');
+    box.innerHTML = '';
+    state.loras.forEach((item, idx) => {
+      const row = document.createElement('div');
+      row.className = 'lora-row';
+      const opts = avail.map((n) => `<option value="${escHtml(n)}" ${n === item.name ? 'selected' : ''}>${escHtml(n)}</option>`).join('');
+      row.innerHTML = `
+        <select>${opts || '<option value="">该节点无可匹配 LoRA</option>'}</select>
+        <input type="range" min="0" max="1.5" step="0.05" value="${item.strength}">
+        <span class="mono" style="font-size:11px;text-align:right">${Number(item.strength).toFixed(2)}</span>
+        <button type="button" class="btn sm icon-btn" style="width:28px;height:28px;min-height:28px">✕</button>
+      `;
+      row.querySelector('select').addEventListener('change', (e) => { item.name = e.target.value; });
+      const rng = row.querySelector('input[type="range"]');
+      const lbl = row.querySelector('span');
+      rng.addEventListener('input', (e) => { item.strength = Number(e.target.value); lbl.textContent = item.strength.toFixed(2); });
+      row.querySelector('button').addEventListener('click', () => { state.loras.splice(idx, 1); renderLoraRows(); });
+      box.appendChild(row);
+    });
+  }
+
+  $('addLoraBtn').addEventListener('click', () => {
+    if (state.loras.length >= 3) return toast('单次最多挂载 3 个 LoRA');
+    const { match } = getTargetWorkerMatch();
+    const avail = (match && match.loras) ? match.loras : [];
+    if (!avail.length) return toast('当前节点该配方下暂无推荐 LoRA');
+    state.loras.push({ name: avail[0], strength: 0.75 });
+    renderLoraRows();
+  });
+
+  // ==================== Prompt Utility Buttons ====================
+  $('copyPromptBtn').addEventListener('click', async () => {
+    const t = $('promptInput').value.trim();
+    if (!t) return toast('提示词为空');
+    try { await navigator.clipboard.writeText(t); toast('已复制提示词'); } catch { toast('复制失败，请手动全选'); }
+  });
+
+  $('randSeedBtn').addEventListener('click', () => {
+    $('seedInput').value = Math.floor(Math.random() * 1999999999) + 1;
+  });
+
+  $('saveFavBtn').addEventListener('click', async () => {
+    const prompt = $('promptInput').value.trim();
+    if (!prompt) return toast('先写好或扩写提示词再收藏');
+    const title = window.prompt('给这套提示词起个标题：', $('ideaInput').value.trim().slice(0, 22) || '精选提示词');
+    if (!title) return;
+    try {
+      await api('./api/favorites', {
+        method: 'POST',
+        body: JSON.stringify({
+          title,
+          recipe_id: state.selectedRecipeId,
+          style: $('styleSelect').value,
+          idea: $('ideaInput').value.trim(),
+          prompt,
+        }),
+      });
+      toast('已收藏到提示词库');
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+
+  // ==================== Job Submission & Live Progress ====================
+  function renderJobState(job) {
+    if (!job || (state.activeJobId && job.job_id !== state.activeJobId)) return;
+    const chip = $('jobStateChip');
+    const meter = $('jobMeter');
+    const bar = $('jobMeterBar');
+    $('jobStageText').textContent = `${job.worker_name} · ${job.stage || job.state}${job.elapsed_sec ? ` (${job.elapsed_sec}s)` : ''}`;
+
+    if (job.state === 'queued') {
+      chip.className = 'chip warn';
+      chip.textContent = '排队中';
+      meter.classList.add('indeterminate');
+    } else if (job.state === 'running') {
+      chip.className = 'chip accent';
+      chip.textContent = job.max_steps ? `${job.step}/${job.max_steps} 步` : '出图中';
+      if (job.percent > 0) {
+        meter.classList.remove('indeterminate');
+        bar.style.width = `${job.percent}%`;
+      } else {
+        meter.classList.add('indeterminate');
+      }
+    } else if (job.state === 'done') {
+      clearInterval(state.activeJobTimer);
+      state.activeJobTimer = null;
+      $('generateBtn').disabled = false;
+      chip.className = 'chip good';
+      chip.textContent = `完成 · ${job.elapsed_sec}s`;
+      meter.classList.remove('indeterminate');
+      bar.style.width = '100%';
+
+      const img = (job.images || [])[0];
+      if (img) {
+        $('previewStage').innerHTML = `<img src="${escHtml(img.url)}" alt="result" id="liveResultImg">`;
+        $('liveResultImg').addEventListener('click', () => openLightbox({
+          url: img.url,
+          filename: img.filename,
+          worker_name: job.worker_name,
+          recipe_name: job.recipe_name,
+          model_name: job.model_name,
+          prompt: job.meta.prompt,
+          width: job.meta.width,
+          height: job.meta.height,
+          steps: job.meta.steps,
+          seed: job.meta.seed,
+          elapsed_sec: job.elapsed_sec,
+          can_delete: true,
+        }));
+        $('previewMeta').style.display = 'flex';
+        $('previewInfoText').textContent = `${job.worker_name} · ${job.recipe_name} · ${job.meta.width}×${job.meta.height} · seed ${job.meta.seed}`;
+        $('downloadBtn').href = img.url;
+        $('downloadBtn').download = img.filename;
+      }
+    } else if (job.state === 'error') {
+      clearInterval(state.activeJobTimer);
+      state.activeJobTimer = null;
+      $('generateBtn').disabled = false;
+      chip.className = 'chip bad';
+      chip.textContent = '失败';
+      meter.classList.remove('indeterminate');
+      bar.style.width = '0%';
+      $('jobStageText').textContent = job.error || '出图失败';
+      toast(job.error || '出图失败', 4000);
+    }
+  }
+
+  async function submitGenerate(forceRandomSeed = false) {
+    const prompt = $('promptInput').value.trim();
+    if (!prompt) return toast('请先填写或扩写提示词');
+    const [wStr, hStr] = ($('sizeSelect').value || '1024x1536').split('x');
+    const seed = forceRandomSeed ? 0 : (Number($('seedInput').value) || 0);
+
+    $('generateBtn').disabled = true;
+    $('jobMeter').classList.add('indeterminate');
+    $('jobStateChip').className = 'chip accent';
+    $('jobStateChip').textContent = '派单中';
+    $('jobStageText').textContent = '正在提交任务到算力调度中心…';
+
+    try {
+      const d = await api('./api/generate', {
+        method: 'POST',
+        body: JSON.stringify({
+          recipe_id: state.selectedRecipeId,
+          worker_id: state.selectedWorkerId,
+          model_name: state.selectedModel,
+          prompt,
+          negative: $('negInput').value.trim(),
+          width: Number(wStr) || 1024,
+          height: Number(hStr) || 1536,
+          steps: Number($('stepsInput').value) || 12,
+          cfg: Number($('cfgInput').value) || 1.0,
+          seed,
+          loras: state.loras.filter((x) => x.name),
+          is_public: $('publicToggle').checked,
+        }),
+      });
+      state.activeJobId = d.job.job_id;
+      renderJobState(d.job);
+      clearInterval(state.activeJobTimer);
+      state.activeJobTimer = setInterval(async () => {
+        if (!state.activeJobId) return;
+        try {
+          const j = await api(`./api/jobs/${encodeURIComponent(state.activeJobId)}`);
+          renderJobState(j);
+        } catch {}
+      }, 2200);
+    } catch (err) {
+      $('generateBtn').disabled = false;
+      $('jobMeter').classList.remove('indeterminate');
+      $('jobStateChip').className = 'chip bad';
+      $('jobStateChip').textContent = '提交失败';
+      $('jobStageText').textContent = err.message;
+      toast(err.message, 3600);
+    }
+  }
+
+  $('generateBtn').addEventListener('click', () => submitGenerate(false));
+  $('rerollBtn').addEventListener('click', () => submitGenerate(true));
+
+  // ==================== View 2: Nodes ====================
+  function renderNodesView() {
+    const grid = $('nodesGrid');
+    if (!state.workers.length) {
+      grid.innerHTML = `<div class="card glass" style="grid-column:1/-1;text-align:center;padding:34px;color:var(--faint)">当前还没有在线显卡节点，点击「接入我的显卡」30 秒即可挂上你的闲置 GPU。</div>`;
+      return;
+    }
+    grid.innerHTML = '';
+    state.workers.forEach((w) => {
+      const stMap = {
+        idle: ['good', '空闲接单'],
+        busy_job: ['accent', '正在出图'],
+        busy_owner: ['warn', '主人优先避让'],
+        paused: ['bad', '已暂停接单'],
+      };
+      const [cls, txt] = stMap[w.state] || ['', w.state];
+      const card = document.createElement('div');
+      card.className = 'card glass node-card';
+      const recipesHtml = (w.recipes || []).map((r) => `<span class="tag-mini accent">${escHtml(r.name)} (${r.models.length})</span>`).join('');
+      const ollHtml = w.ollama_ok
+        ? `<span class="tag-mini">🦙 Ollama: ${escHtml(w.ollama_models[0].name)}</span>`
+        : `<span class="tag-mini">仅生图</span>`;
+      const ctrlHtml = w.can_control
+        ? `<button class="btn sm" data-ctl="${w.state === 'paused' ? 'resume' : 'pause'}">${w.state === 'paused' ? '▶ 恢复接单' : '⏸ 暂停接单'}</button>`
+        : '';
+
+      card.innerHTML = `
+        <div class="card-head" style="margin-bottom:0">
+          <div>
+            <div class="card-title">${escHtml(w.name)}</div>
+            <div style="font-size:11px;color:var(--faint)">贡献者：${escHtml(w.owner_name)}${w.state_reason ? ` · ${escHtml(w.state_reason)}` : ''}</div>
+          </div>
+          <span class="chip ${cls}"><i class="sdot"></i>${txt}</span>
+        </div>
+        <div class="node-specs">
+          <div class="spec-box"><div class="k">显卡</div><div class="v" title="${escHtml(w.gpu_name)}">${escHtml(w.gpu_name)}</div></div>
+          <div class="spec-box"><div class="k">剩余显存</div><div class="v mono">${w.vram_free_gb} / ${w.vram_total_gb}G</div></div>
+          <div class="spec-box"><div class="k">队列 / 累计</div><div class="v mono">${w.queue_depth} 队 · ${w.jobs_completed} 张</div></div>
+        </div>
+        <div class="tag-wrap">${recipesHtml}${ollHtml}</div>
+        <div class="actions-row" style="justify-content:flex-end;margin-top:auto">
+          <button class="btn sm primary" data-pick="${escHtml(w.worker_id)}">用这张卡画图</button>
+          ${ctrlHtml}
+        </div>
+      `;
+
+      card.querySelector('[data-pick]').addEventListener('click', () => {
+        state.selectedWorkerId = w.worker_id;
+        if ((w.recipes || []).length && !(w.recipes || []).some((r) => r.recipe_id === state.selectedRecipeId)) {
+          selectRecipe(w.recipes[0].recipe_id, true);
+        } else {
+          renderWorkerAndModelSelectors();
+        }
+        switchView('studio');
+        toast(`已指定节点：${w.name}`);
+      });
+
+      const ctlBtn = card.querySelector('[data-ctl]');
+      if (ctlBtn) {
+        ctlBtn.addEventListener('click', async () => {
+          try {
+            await api(`./api/nodes/${encodeURIComponent(w.worker_id)}/control`, {
+              method: 'POST',
+              body: JSON.stringify({ action: ctlBtn.dataset.ctl }),
+            });
+            toast(ctlBtn.dataset.ctl === 'pause' ? '已暂停接单' : '已恢复接单');
+            await refreshNodes();
+          } catch (err) { toast(err.message); }
+        });
+      }
+      grid.appendChild(card);
+    });
+  }
+
+  async function refreshNodes() {
+    try {
+      const d = await api('./api/nodes');
+      state.workers = d.workers || [];
+      updateHeaderAndSidebar();
+      renderRecipePills();
+      renderWorkerAndModelSelectors();
+      renderNodesView();
+    } catch {}
+  }
+  $('refreshNodesBtn').addEventListener('click', refreshNodes);
+
+  // ==================== View 3: Gallery & Lightbox ====================
+  document.querySelectorAll('#galleryScopeSeg button').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.galleryScope = b.dataset.scope;
+      document.querySelectorAll('#galleryScopeSeg button').forEach((x) => x.classList.toggle('active', x === b));
+      loadGallery();
+    });
+  });
+  $('refreshGalleryBtn').addEventListener('click', loadGallery);
+
+  async function loadGallery() {
+    try {
+      const d = await api(`./api/gallery?scope=${encodeURIComponent(state.galleryScope)}`);
+      state.galleryItems = d.items || [];
+      if (d.storage) {
+        $('galleryStorageChip').textContent = `缓存 ${d.storage.used_mb} MB / ${d.storage.max_gb} GB · ${d.storage.ttl_hours}h 清理`;
+        $('sideStorage').textContent = `${d.storage.used_mb} MB`;
+      }
+      const grid = $('galleryGrid');
+      if (!state.galleryItems.length) {
+        grid.innerHTML = `<div class="card glass" style="grid-column:1/-1;text-align:center;padding:34px;color:var(--faint)">画廊暂时空空如也，去生图工坊画第一张吧。</div>`;
+        return;
+      }
+      grid.innerHTML = '';
+      state.galleryItems.forEach((item) => {
+        const el = document.createElement('div');
+        el.className = 'g-item glass';
+        el.innerHTML = `
+          <div class="g-thumb"><img src="${escHtml(item.url)}" loading="lazy" alt=""></div>
+          <div class="g-foot">
+            <span class="g-name" title="${escHtml(item.recipe_name)}">${escHtml(item.recipe_name)}</span>
+            <span class="mono">${escHtml(item.worker_name)}</span>
+          </div>
+        `;
+        el.addEventListener('click', () => openLightbox(item));
+        grid.appendChild(el);
+      });
+    } catch (err) { toast(err.message); }
+  }
+
+  function openLightbox(item) {
+    state.lightboxItem = item;
+    $('lbTitle').textContent = `${item.recipe_name || ''} · ${item.worker_name || ''}`;
+    $('lbImg').src = item.url;
+    $('lbPrompt').value = item.prompt || '';
+    $('lbDownloadBtn').href = item.url;
+    $('lbDownloadBtn').download = item.filename || 'comfyparty.png';
+    $('lbTags').innerHTML = [
+      item.username ? `画师：${item.username}` : '',
+      item.worker_name ? `算力：${item.worker_name}` : '',
+      item.model_name ? `底模：${item.model_name}` : '',
+      item.width ? `${item.width}×${item.height}` : '',
+      item.steps ? `${item.steps} 步` : '',
+      item.seed ? `seed ${item.seed}` : '',
+      item.elapsed_sec ? `${item.elapsed_sec}s` : '',
+    ].filter(Boolean).map((t) => `<span class="tag-mini">${escHtml(t)}</span>`).join('');
+
+    $('lbDeleteBtn').style.display = item.can_delete ? 'inline-flex' : 'none';
+    $('lightboxDialog').showModal();
+  }
+
+  $('lbReuseBtn').addEventListener('click', () => {
+    const it = state.lightboxItem;
+    if (!it) return;
+    $('promptInput').value = it.prompt || '';
+    if (it.recipe_id) selectRecipe(it.recipe_id, false);
+    if (it.seed) $('seedInput').value = it.seed;
+    $('lightboxDialog').close();
+    switchView('studio');
+    toast('已载入提示词到工坊');
+  });
+
+  $('lbDeleteBtn').addEventListener('click', async () => {
+    const it = state.lightboxItem;
+    if (!it || !it.filename) return;
+    if (!confirm('确认删除这张图片？')) return;
+    try {
+      await api(`./api/gallery/${encodeURIComponent(it.filename)}`, { method: 'DELETE' });
+      $('lightboxDialog').close();
+      toast('已删除');
+      loadGallery();
+    } catch (err) { toast(err.message); }
+  });
+
+  // ==================== View 4: Favorites ====================
+  async function loadFavorites() {
+    try {
+      const d = await api('./api/favorites');
+      state.favorites = d.items || [];
+      const box = $('favList');
+      box.innerHTML = '';
+      state.favorites.forEach((f) => {
+        const card = document.createElement('div');
+        card.className = 'card glass fav-card';
+        const canDel = f.user_id !== 'system';
+        card.innerHTML = `
+          <div class="card-head" style="margin-bottom:0">
+            <div class="card-title">${escHtml(f.title)}</div>
+            <span class="chip">${escHtml(f.style || f.recipe_id || '通用')}</span>
+          </div>
+          <div class="fav-prompt">${escHtml(f.prompt)}</div>
+          <div class="actions-row" style="margin-top:auto">
+            <button class="btn sm primary grow" data-use="1">载入工坊</button>
+            ${canDel ? `<button class="btn sm danger" data-del="1">删除</button>` : ''}
+          </div>
+        `;
+        card.querySelector('[data-use]').addEventListener('click', () => {
+          if (f.recipe_id) selectRecipe(f.recipe_id, true);
+          $('ideaInput').value = f.idea || '';
+          $('promptInput').value = f.prompt || '';
+          switchView('studio');
+          toast(`已载入：${f.title}`);
+        });
+        const del = card.querySelector('[data-del]');
+        if (del) {
+          del.addEventListener('click', async () => {
+            await api(`./api/favorites/${encodeURIComponent(f.id)}`, { method: 'DELETE' });
+            toast('已删除收藏');
+            loadFavorites();
+          });
+        }
+        box.appendChild(card);
+      });
+    } catch (err) { toast(err.message); }
+  }
+
+  // ==================== View 5: Contribute / Worker Keys ====================
+  function updateWorkerCmdPreview() {
+    const hubUrl = getHubBaseUrl();
+    const keyPart = state.latestKey ? ` --key "${state.latestKey}"` : ' --key "填你生成的cpw_密钥"';
+    const namePart = ` --name "${state.latestKeyLabel || '我的主力显卡'}"`;
+    $('workerCmdBox').textContent = `python comfy_worker.py --hub "${hubUrl}"${keyPart}${namePart}`;
+  }
+
+  async function loadWorkerKeys() {
+    updateWorkerCmdPreview();
+    try {
+      const d = await api('./api/worker-keys');
+      const tb = $('keysTbody');
+      const rows = d.keys || [];
+      if (!rows.length) {
+        tb.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--faint);padding:18px">还没有节点密钥，点击上方「生成密钥」即可开始贡献算力</td></tr>`;
+        return;
+      }
+      tb.innerHTML = '';
+      rows.forEach((k) => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td title="${escHtml(k.label)}">${escHtml(k.label)}</td>
+          <td class="mono">${escHtml(k.key_prefix)}</td>
+          <td class="mono">${k.jobs_completed} 张</td>
+          <td><span class="chip ${k.revoked ? 'bad' : 'good'}">${k.revoked ? '已吊销' : '有效'}</span></td>
+          <td>${k.revoked ? '--' : `<button class="btn sm danger">吊销</button>`}</td>
+        `;
+        const btn = tr.querySelector('button');
+        if (btn) {
+          btn.addEventListener('click', async () => {
+            if (!confirm(`确定吊销「${k.label}」的接入密钥？`)) return;
+            await api(`./api/worker-keys/${encodeURIComponent(k.id)}`, { method: 'DELETE' });
+            toast('已吊销该密钥');
+            loadWorkerKeys();
+          });
+        }
+        tb.appendChild(tr);
+      });
+    } catch (err) { toast(err.message); }
+  }
+
+  $('createKeyBtn').addEventListener('click', async () => {
+    const label = $('newKeyLabel').value.trim() || `${state.boot?.user?.username || '我'}的显卡`;
+    try {
+      const d = await api('./api/worker-keys', { method: 'POST', body: JSON.stringify({ label }) });
+      state.latestKey = d.key.key;
+      state.latestKeyLabel = d.key.label;
+      $('freshKeyBox').style.display = 'block';
+      $('freshKeyVal').textContent = d.key.key;
+      $('newKeyLabel').value = '';
+      updateWorkerCmdPreview();
+      loadWorkerKeys();
+      toast('已生成新节点密钥，下方启动命令已自动填入');
+    } catch (err) { toast(err.message); }
+  });
+
+  $('copyWorkerCmdBtn').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText($('workerCmdBox').textContent); toast('已复制启动命令'); } catch {}
+  });
+  $('copyCheckCmdBtn').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText('python comfy_worker.py --check-models'); toast('已复制模型自检命令'); } catch {}
+  });
+
+  // ==================== SSE Live Events ====================
+  function connectSSE() {
+    const es = new EventSource('./api/events');
+    es.addEventListener('nodes', (e) => {
+      try {
+        const d = JSON.parse(e.data);
+        state.workers = d.workers || [];
+        updateHeaderAndSidebar();
+        renderRecipePills();
+        renderWorkerAndModelSelectors();
+        if ($('view-nodes').classList.contains('active')) renderNodesView();
+      } catch {}
+    });
+    es.addEventListener('job', (e) => {
+      try {
+        const job = JSON.parse(e.data);
+        renderJobState(job);
+      } catch {}
+    });
+    es.addEventListener('gallery_new', () => {
+      if ($('view-gallery').classList.contains('active')) loadGallery();
+    });
+    es.onerror = () => {
+      es.close();
+      setTimeout(connectSSE, 3500);
+    };
+  }
+
+  // ==================== Bootstrap ====================
+  async function init() {
+    try {
+      const d = await api('./api/bootstrap');
+      state.boot = d;
+      state.workers = d.workers || [];
+      state.recipes = d.recipes || [];
+
+      document.title = d.site_title || 'ComfyParty';
+      $('brandName').textContent = (d.site_title || 'ComfyParty').split('·')[0].trim();
+      $('topUserChip').textContent = `👤 ${d.user.username}`;
+      if (d.portal_home_url) {
+        $('portalBackBtn').href = d.portal_home_url;
+        $('portalBackBtn').style.display = 'inline-flex';
+      }
+      if (d.auth_mode === 'token') {
+        $('logoutBtn').style.display = 'inline-flex';
+        $('logoutBtn').addEventListener('click', async () => {
+          await api('./api/auth/logout', { method: 'POST' });
+          location.href = './login';
+        });
+      }
+      if (d.storage) $('sideStorage').textContent = `${d.storage.used_mb} MB`;
+
+      const styleSel = $('styleSelect');
+      styleSel.innerHTML = '';
+      (d.styles || []).forEach((s) => {
+        const o = document.createElement('option');
+        o.value = s; o.textContent = s;
+        styleSel.appendChild(o);
+      });
+
+      updateHeaderAndSidebar();
+      const firstReady = state.recipes.find((r) => r.online_nodes > 0) || state.recipes[0];
+      if (firstReady) selectRecipe(firstReady.id, true);
+      updateWorkerCmdPreview();
+      connectSSE();
+    } catch (err) {
+      toast(err.message, 4000);
+    }
+  }
+
+  init();
+})();

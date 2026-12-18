@@ -1,0 +1,11 @@
+services:
+  comfyparty-hub:
+    build: .
+    container_name: comfyparty-hub
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:18288:18288"
+    volumes:
+      - ./data:/app/data
