@@ -106,13 +106,24 @@ python hub/app.py
 
 ### 2. 接入你的显卡（Worker 贡献端，无需安装任何第三方包）
 
-**方式一：可视化网页控制台（推荐，一键上下线！）**
-```bash
-python worker/comfy_worker.py
-```
-会自动打开本机控制台 **`http://127.0.0.1:18289/`**（仅限本机访问）：在网页里填一次站址与密钥、勾选要开放的模型、填上要隐藏的私人 LoRA 关键词，点 **「🚀 一键上线 / ⏹ 一键下线」** 即可随时控制，配置自动保存到本地 `worker.local.json`。
+**方式一：图形化 2 步极简接入（小白最推荐，无需手打任何地址！）**
+1. 登录站点进入「⚡ 贡献算力」→ 生成一个节点密钥 → 点击 **「⬇ 下载共享端 (`comfy_worker.py`)」** 和 **「⬇ 下载配置文件 (`comfyparty-node.json`)」**（配置文件已自动填好公网中转站址、密钥、昵称和本机默认端口）。
+2. 本机运行：
+   ```bash
+   python comfy_worker.py
+   ```
+   浏览器会自动打开本机控制台 **`http://127.0.0.1:18289/`**（仅限本机访问），把 `comfyparty-node.json` 点 **「📂 导入配置」** 或直接拖进网页，确认隐私 LoRA 屏蔽后点 **「🚀 一键上线」** 即可随时一键上下线。
 
-**方式二：命令行直接上线 / 无头后台模式**
+**方式二：家里有显卡但还没装模型？纯共享新手一键补齐脚本**
+```bash
+# 查看所有免登录开源入门模型套餐（全部零第三方插件依赖！）
+python worker/setup_models.py --list
+
+# 一键补齐 Z-Image 极速入门包（8G 显存即可跑，自动导出原生参考工作流）
+python worker/setup_models.py --preset z_image_starter --mirror https://hf-mirror.com
+```
+
+**方式三：命令行直接上线 / 无头后台模式**
 ```bash
 # 先检测已有模型能自动亮起哪些架构
 python worker/comfy_worker.py --check-models

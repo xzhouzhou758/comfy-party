@@ -283,15 +283,21 @@
           <div class="col-stack">
             <div class="card glass">
               <div class="card-head">
-                <h2 class="card-title">1. 生成节点接入密钥</h2>
+                <h2 class="card-title">1. 签发节点密钥</h2>
+                <span class="chip" id="contribHubChip"><span>自动中转</span></span>
               </div>
               <div class="actions-row">
-                <input id="newKeyLabel" type="text" placeholder="节点昵称（例如：阿泽的4070Ti）" style="flex:1;min-width:160px">
+                <input id="newKeyLabel" type="text" placeholder="节点昵称（例如：阿泽的4070Ti）" style="flex:1;min-width:150px">
                 <button class="btn primary" id="createKeyBtn">生成密钥</button>
               </div>
-              <div id="freshKeyBox" style="display:none;margin-top:12px">
-                <div class="chip good" style="margin-bottom:6px">密钥仅展示这一次，请立即复制保存</div>
-                <div class="code-box" id="freshKeyVal"></div>
+
+              <div class="fresh-key-card" id="freshKeyBox" style="display:none">
+                <div class="actions-row" style="justify-content:space-between">
+                  <span style="font-size:12px;font-weight:700;color:var(--good)">✓ 新密钥仅展示这一次，请保存或直接下载配置</span>
+                  <button class="btn sm" type="button" id="copyFreshKeyBtn">复制密钥</button>
+                </div>
+                <div class="code-box" id="freshKeyVal" style="max-height:70px"></div>
+                <button class="btn primary" type="button" id="downloadFreshCfgBtn">⬇ 下载含此密钥的配置文件 (comfyparty-node.json)</button>
               </div>
 
               <div class="table-scroll" style="margin-top:14px">
@@ -300,9 +306,9 @@
                     <tr>
                       <th style="width:28%">节点昵称</th>
                       <th style="width:24%">密钥前缀</th>
-                      <th style="width:18%">已出图</th>
+                      <th style="width:16%">已出图</th>
                       <th style="width:16%">状态</th>
-                      <th style="width:14%">操作</th>
+                      <th style="width:16%">操作</th>
                     </tr>
                   </thead>
                   <tbody id="keysTbody"></tbody>
@@ -314,29 +320,59 @@
           <div class="col-stack">
             <div class="card glass">
               <div class="card-head">
-                <h2 class="card-title">2. 一键启动本机控制台（零依赖，无需公网 IP）</h2>
-                <a class="btn sm primary" href="./api/worker-script" download="comfy_worker.py">⬇ 下载 comfy_worker.py</a>
+                <h2 class="card-title">2. 图形化一键接入（推荐）</h2>
+                <span class="chip good"><span>零公网 IP · 零依赖</span></span>
               </div>
-              <div class="code-box" id="workerCmdBox"></div>
-              <div class="actions-row" style="margin-top:10px">
-                <button class="btn sm" id="copyWorkerCmdBtn">复制命令行启动</button>
-                <button class="btn sm" id="copyCheckCmdBtn">复制模型自检</button>
-                <span class="chip accent"><span>运行后打开 127.0.0.1:18289 一键上下线</span></span>
+              <div class="dl-grid">
+                <a class="btn primary" id="dlWorkerBtn" href="./api/worker-script" download="comfy_worker.py">⬇ 下载共享端 (comfy_worker.py)</a>
+                <button class="btn" type="button" id="dlConfigBtn">⬇ 下载配置文件 (.json)</button>
+              </div>
+              <div class="step-strip">
+                <span class="step-pill">① 运行 python comfy_worker.py 打开 127.0.0.1:18289</span>
+                <span class="step-pill">② 上传或拖入配置文件</span>
+                <span class="step-pill">③ 点「🚀 一键上线」</span>
               </div>
             </div>
 
             <div class="card glass">
               <div class="card-head">
-                <h2 class="card-title">3. 节点主人权益与安全底线</h2>
+                <h2 class="card-title">3. 🤖 发给本地 AI 一键代劳</h2>
+                <label class="switch">
+                  <input type="checkbox" id="aiPromptWithKey">
+                  <span class="track"></span>
+                  <span>附带刚生成的密钥</span>
+                </label>
               </div>
-              <ul class="help-list">
-                <li><strong>不用下载新模型</strong>：Worker 启动自动扫描本机已有 ComfyUI 底模，能跑哪套亮哪套；也可用 <code>--only-recipes</code> 指定只开放部分模型。</li>
-                <li><strong>私人 LoRA 一键屏蔽</strong>：用 <code>--exclude-loras "关键词1,关键词2"</code> 即可在扫描阶段物理隐藏私人人脸或私有微调 LoRA，根本不上报给中转站。</li>
-                <li><strong>按显存自动护航</strong>：自动按显卡显存限制单次最大 LoRA 数（8G≤2 / 12G≤4 / 16G+≤6，可用 <code>--max-loras</code> 自定义），低显存机器绝不会被压爆。</li>
-                <li><strong>主人绝对优先 + 忙时自动排队</strong>：主人在画图或打游戏（GPU 占用 ≥ 65%）时自动让路，他人任务平稳入队等待、空闲后自动续画。</li>
-                <li><strong>本地硬白名单</strong>：网页端不能上传任意工作流，Worker 本机硬编码安全节点白名单，自动拒绝一切陌生/高危节点，且无法读取你电脑任何文件。</li>
-              </ul>
+              <div class="code-box" id="aiPromptBox"></div>
+              <div class="actions-row" style="margin-top:10px">
+                <button class="btn primary grow" type="button" id="copyAiPromptBtn">📋 复制提示词发给我的 AI</button>
+              </div>
             </div>
+
+            <details class="card glass fold">
+              <summary><span>⌨ 命令行部署 & 零模型新手补齐脚本</span></summary>
+              <div class="fold-body">
+                <div class="field">
+                  <label>命令行直接上线</label>
+                  <div class="code-box" id="workerCmdBox"></div>
+                </div>
+                <div class="actions-row" style="margin-top:8px">
+                  <button class="btn sm" type="button" id="copyWorkerCmdBtn">复制启动命令</button>
+                  <button class="btn sm" type="button" id="copyCheckCmdBtn">复制模型自检</button>
+                </div>
+
+                <div class="divider"></div>
+
+                <div class="field">
+                  <label>纯共享新手：本机没有模型或工作流？一键补齐入门套件</label>
+                  <div class="code-box" id="setupCmdBox">python setup_models.py --preset z_image_starter --mirror https://hf-mirror.com</div>
+                </div>
+                <div class="actions-row" style="margin-top:8px">
+                  <a class="btn sm primary" href="./api/setup-script" download="setup_models.py">⬇ 下载配置脚本 (setup_models.py)</a>
+                  <button class="btn sm" type="button" id="copySetupCmdBtn">复制补齐命令</button>
+                </div>
+              </div>
+            </details>
           </div>
         </div>
       </section>

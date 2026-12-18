@@ -27,6 +27,12 @@ Follow these exact steps:
    ```bash
    python worker/comfy_worker.py --check-models
    ```
+   - If the user has a spare GPU with freshly installed ComfyUI and **zero models yet**, run the built-in open-source starter downloader (automatically downloads verified public HuggingFace models + exports native reference workflows, zero third-party plugins needed):
+     ```bash
+     python worker/setup_models.py --preset z_image_starter --mirror https://hf-mirror.com --yes
+     ```
+3. **Import downloaded config OR create `worker/worker.local.json`**:
+   - If the user already downloaded `comfyparty-node.json` from the Hub's "贡献算力" page, they can upload/drag-drop it straight into `http://127.0.0.1:18289/` (which auto-fills Hub URL, key, local ports, while preserving any existing local `exclude_loras`).
 3. **Audit private LoRAs with the user**:
    - Query `http://127.0.0.1:8188/object_info/LoraLoader`.
    - Ask the user if any personal/private LoRAs should be hidden via `exclude_loras`.
@@ -117,5 +123,6 @@ Follow these exact steps:
 - `hub/storage.py` — Pluggable `ImageStorage` ABC + `LocalDiskStorage` (TTL & quota rolling cleanup).
 - `hub/db.py` — SQLite WAL persistence (`worker_keys`, `gallery`, `favorites`).
 - `hub/prompts.py` — Chinese/English prompt expansion & back-translation system prompts.
-- `worker/comfy_worker.py` — Self-contained zero-dependency Worker (RFC 6455 WS/WSS, local whitelist, privacy exclusion, owner-first GPU guard, live ComfyUI progress).
+- `worker/comfy_worker.py` — Self-contained zero-dependency Worker + built-in `127.0.0.1:18289` local web dashboard (supports `comfyparty-node.json` upload/drag-drop import, one-click online/offline, interactive private LoRA exclusion).
+- `worker/setup_models.py` — Zero-dependency starter model & native workflow installer for pure-sharing contributors with freshly installed ComfyUI.
 - `web/` — `agy-ui` liquid glass SPA (all relative paths, light/dark theme, mobile-responsive).

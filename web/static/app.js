@@ -878,13 +878,60 @@
   }
 
   // ==================== View 5: Contribute / Worker Keys ====================
+  function buildNodeConfigObject() {
+    return {
+      hub: getHubBaseUrl(),
+      key: state.latestKey || '',
+      name: state.latestKeyLabel || `${state.boot?.user?.username || '我的'}主力显卡`,
+      comfy_url: 'http://127.0.0.1:8188',
+      ollama_url: 'http://127.0.0.1:11434',
+      no_ollama: false,
+      allow_nsfw: false,
+      owner_guard: true,
+      max_gpu_util: 65,
+      min_free_vram_gb: 2.5,
+      max_loras: 0,
+      allowed_recipes: [],
+      exclude_loras: [],
+      exclude_unets: [],
+    };
+  }
+
+  function downloadNodeConfig() {
+    const cfg = buildNodeConfigObject();
+    const blob = new Blob([JSON.stringify(cfg, null, 2)], { type: 'application/json;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'comfyparty-node.json';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 400);
+    toast(cfg.key ? '已下载含密钥的配置文件，直接拖进 18289 即可上线' : '已下载预填中转站址的配置模板（导入后填密钥即可）');
+  }
+
   function updateWorkerCmdPreview() {
     const hubUrl = getHubBaseUrl();
     const keyPart = state.latestKey ? ` --key "${state.latestKey}"` : ' --key "填你生成的cpw_密钥"';
     const namePart = ` --name "${state.latestKeyLabel || '我的主力显卡'}"`;
-    $('workerCmdBox').textContent = `python comfy_worker.py --hub "${hubUrl}"${keyPart}${namePart} --exclude-loras "private_face,my_lora"`;
-    const dlLink = document.querySelector('a[download="comfy_worker.py"]');
+    $('workerCmdBox').textContent = `python comfy_worker.py --hub "${hubUrl}"${keyPart}${namePart} --exclude-loras "private_face"`;
+
+    const dlLink = $('dlWorkerBtn');
     if (dlLink) dlLink.href = `./api/worker-script?hub=${encodeURIComponent(hubUrl)}`;
+    const hubChip = $('contribHubChip');
+    if (hubChip) hubChip.querySelector('span').textContent = `中转：${hubUrl.replace(/^https?:\/\//, '')}`;
+
+    const includeKey = Boolean($('aiPromptWithKey')?.checked && state.latestKey);
+    const keyLine = includeKey ? state.latestKey : '<粘贴我在网页刚生成的 cpw_ 密钥>';
+    const nodeName = state.latestKeyLabel || `${state.boot?.user?.username || '我的'}显卡节点`;
+    $('aiPromptBox').textContent =
+      `请先阅读开源仓库 https://github.com/xzhouzhou758/comfy-party 的 README.md 和 AGENTS.md，帮我把本机闲置显卡接入共享算力站：\n` +
+      `- 公网中转地址（本机无需公网 IP）：${hubUrl}\n` +
+      `- 节点接入密钥：${keyLine}\n` +
+      `- 节点展示昵称：${nodeName}\n` +
+      `请按以下步骤帮我完成：\n` +
+      `1. 检查本机 ComfyUI (8188) 与 Ollama (11434)；如果本机还没有生图模型，先用仓库里的 worker/setup_models.py 帮我一键补齐入门模型与原生工作流；\n` +
+      `2. 扫描本机已有 LoRA，把疑似私人人脸或私有微调 LoRA 列给我确认，通过 exclude_loras 物理屏蔽绝不上报；\n` +
+      `3. 生成本地 worker.local.json，启动零依赖 comfy_worker.py（保留 127.0.0.1:18289 一键上下线面板）并验证节点成功上线。`;
   }
 
   async function loadWorkerKeys() {
@@ -894,7 +941,7 @@
       const tb = $('keysTbody');
       const rows = d.keys || [];
       if (!rows.length) {
-        tb.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--faint);padding:18px">还没有节点密钥，点击上方「生成密钥」即可开始贡献算力</td></tr>`;
+        tb.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--faint);padding:18px">还没有节点密钥，在上方输入昵称点「生成密钥」即可</td></tr>`;
         return;
       }
       tb.innerHTML = '';
@@ -927,20 +974,33 @@
       const d = await api('./api/worker-keys', { method: 'POST', body: JSON.stringify({ label }) });
       state.latestKey = d.key.key;
       state.latestKeyLabel = d.key.label;
-      $('freshKeyBox').style.display = 'block';
+      $('freshKeyBox').style.display = 'flex';
       $('freshKeyVal').textContent = d.key.key;
       $('newKeyLabel').value = '';
       updateWorkerCmdPreview();
       loadWorkerKeys();
-      toast('已生成新节点密钥，下方启动命令已自动填入');
+      toast('密钥已生成！可直接点下方按钮下载预配好的配置文件');
     } catch (err) { toast(err.message); }
   });
 
+  $('copyFreshKeyBtn').addEventListener('click', async () => {
+    if (!state.latestKey) return;
+    try { await navigator.clipboard.writeText(state.latestKey); toast('已复制完整密钥'); } catch {}
+  });
+  $('downloadFreshCfgBtn').addEventListener('click', downloadNodeConfig);
+  $('dlConfigBtn').addEventListener('click', downloadNodeConfig);
+  $('aiPromptWithKey').addEventListener('change', updateWorkerCmdPreview);
+  $('copyAiPromptBtn').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText($('aiPromptBox').textContent); toast('已复制提示词，直接发给你的本地 AI 即可'); } catch {}
+  });
   $('copyWorkerCmdBtn').addEventListener('click', async () => {
     try { await navigator.clipboard.writeText($('workerCmdBox').textContent); toast('已复制启动命令'); } catch {}
   });
   $('copyCheckCmdBtn').addEventListener('click', async () => {
     try { await navigator.clipboard.writeText('python comfy_worker.py --check-models'); toast('已复制模型自检命令'); } catch {}
+  });
+  $('copySetupCmdBtn').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText($('setupCmdBox').textContent); toast('已复制新手模型补齐命令'); } catch {}
   });
 
   // ==================== SSE Live Events ====================

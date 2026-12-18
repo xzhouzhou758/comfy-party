@@ -1190,7 +1190,8 @@ h1{font-size:15px;margin:0;white-space:nowrap}
 h2{font-size:13px;margin:0;white-space:nowrap}
 .grid{display:grid;grid-template-columns:minmax(0,1.06fr) minmax(0,1fr);gap:14px;align-items:start}
 .col{display:flex;flex-direction:column;gap:14px;min-width:0}
-.card{padding:16px;min-width:0}
+.card{padding:16px;min-width:0;transition:border-color .15s,box-shadow .15s}
+.card.drop-over{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-s),var(--shadow)}
 .head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;flex-wrap:wrap;min-width:0}
 .chip{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600;background:var(--fill);color:var(--dim);border:1px solid var(--hair);max-width:100%;min-width:0;overflow:hidden;white-space:nowrap}
 .chip > span{overflow:hidden;text-overflow:ellipsis;min-width:0}
@@ -1273,10 +1274,14 @@ footer{text-align:right;font-size:11px;color:var(--faint)}
 
   <div class="grid">
     <div class="col">
-      <section class="card glass">
+      <section class="card glass" id="connCard">
         <div class="head">
           <h2>节点接入设置</h2>
-          <button class="btn primary sm" id="saveBtn">💾 保存并应用</button>
+          <div class="row">
+            <input type="file" id="importCfgFile" accept=".json,application/json" style="display:none">
+            <button class="btn sm" type="button" id="importCfgBtn" title="导入从小锅饭下载的 comfyparty-node.json（也支持直接拖进来）">📂 导入配置</button>
+            <button class="btn primary sm" id="saveBtn">💾 保存并应用</button>
+          </div>
         </div>
         <div class="fgrid">
           <div class="field full">
@@ -1550,6 +1555,46 @@ async function saveAndRefresh(msg){
     toast(msg || '配置已保存并生效');
   } catch(e){ toast(e.message); }
 }
+
+async function handleImportJsonText(text){
+  try {
+    const obj = JSON.parse(text);
+    if(!obj || typeof obj !== 'object') throw new Error('JSON 格式不正确');
+    if(!obj.hub && !obj.key && !obj.comfy_url) throw new Error('未识别到 ComfyParty 节点配置字段');
+    const cur = readForm();
+    const merged = {
+      ...cur,
+      ...obj,
+      // Keep local privacy exclude_loras intact if imported file doesn't specify any!
+      exclude_loras: (Array.isArray(obj.exclude_loras) && obj.exclude_loras.length)
+        ? [...new Set([...(cur.exclude_loras || []), ...obj.exclude_loras])]
+        : (cur.exclude_loras || []),
+    };
+    const d = await api('/api/config', merged);
+    $('recGrid').dataset.built = '';
+    loadedOnce = false;
+    render(d);
+    markDirty(false);
+    toast('已导入配置文件（中转站：' + (d.config.hub || '') + '），点击右上角即可一键上线！');
+  } catch(e){ toast('导入失败：' + e.message); }
+}
+
+$('importCfgBtn').onclick = () => $('importCfgFile').click();
+$('importCfgFile').onchange = async (e) => {
+  const f = e.target.files && e.target.files[0];
+  if(!f) return;
+  await handleImportJsonText(await f.text());
+  e.target.value = '';
+};
+const connCard = $('connCard');
+connCard.ondragover = (e) => { e.preventDefault(); connCard.classList.add('drop-over'); };
+connCard.ondragleave = () => connCard.classList.remove('drop-over');
+connCard.ondrop = async (e) => {
+  e.preventDefault();
+  connCard.classList.remove('drop-over');
+  const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  if(f) await handleImportJsonText(await f.text());
+};
 
 function render(d){
   lastState = d;

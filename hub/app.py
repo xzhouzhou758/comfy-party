@@ -28,6 +28,7 @@ from storage import LocalDiskStorage
 ROOT_DIR = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT_DIR / "web"
 WORKER_SCRIPT = ROOT_DIR / "worker" / "comfy_worker.py"
+SETUP_SCRIPT = ROOT_DIR / "worker" / "setup_models.py"
 DATA_DIR = Path(os.environ.get("COMFYPARTY_DATA_DIR", str(ROOT_DIR / "data")))
 
 HOST = os.environ.get("COMFYPARTY_HOST", "127.0.0.1")
@@ -967,6 +968,16 @@ document.getElementById('go').onclick = async () => {{
             headers={"Content-Disposition": 'attachment; filename="comfy_worker.py"'},
         )
 
+    async def handle_download_setup_script(self, request: web.Request) -> web.Response:
+        await self._require_user(request)
+        if not SETUP_SCRIPT.is_file():
+            return web.Response(status=404, text="Setup script not found")
+        return web.Response(
+            text=SETUP_SCRIPT.read_text(encoding="utf-8"),
+            content_type="text/x-python",
+            headers={"Content-Disposition": 'attachment; filename="setup_models.py"'},
+        )
+
     # ==================== Worker WebSocket Endpoint ====================
 
     async def handle_worker_ws(self, request: web.Request) -> web.WebSocketResponse:
@@ -1217,6 +1228,7 @@ def create_app() -> web.Application:
         app.router.add_post(f"{p}/api/worker-keys", hub.handle_worker_keys_create)
         app.router.add_delete(f"{p}/api/worker-keys/{{key_id}}", hub.handle_worker_keys_revoke)
         app.router.add_get(f"{p}/api/worker-script", hub.handle_download_worker)
+        app.router.add_get(f"{p}/api/setup-script", hub.handle_download_setup_script)
         app.router.add_get(f"{p}/ws/worker", hub.handle_worker_ws)
         app.router.add_static(f"{p}/static", WEB_DIR / "static", show_index=False)
 
