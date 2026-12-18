@@ -747,9 +747,9 @@ class ComfyPartyWorker:
             "gpu_util_pct": util,
             "max_loras": self.max_loras,
             "excluded_count": self.excluded_count,
-            "excluded_loras_sample": self.excluded_loras_list[:20],
+            "excluded_loras": self.excluded_loras_list[:300],
             "shared_loras_count": len(self.inventory.get("loras") or []),
-            "shared_loras_sample": (self.inventory.get("loras") or [])[:40],
+            "shared_loras": (self.inventory.get("loras") or [])[:300],
             "ollama_models": self.ollama_models,
             "recipes": self.local_recipe_status,
             "matched_recipes": self.matched_recipes,
@@ -1177,66 +1177,97 @@ html[data-theme="dark"]{
   --accent:#6c8cff;--accent-s:rgba(108,140,255,.18);--good:#20c997;--good-s:rgba(32,201,151,.16);
   --warn:#ffa94d;--warn-s:rgba(255,169,77,.16);--bad:#ff6b6b;--bad-s:rgba(255,107,107,.16);
 }
-*{box-sizing:border-box}
-body{margin:0;min-height:100vh;font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei UI",sans-serif;color:var(--ink);background:var(--bg);padding:16px}
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0;padding:0;min-height:100vh;overflow-x:hidden;font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei UI",sans-serif;color:var(--ink);background:var(--bg)}
+body{padding:16px}
 body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background:radial-gradient(620px 500px at 12% 10%,var(--b1),transparent 68%),radial-gradient(560px 460px at 88% 16%,var(--b2),transparent 66%),radial-gradient(620px 520px at 56% 92%,var(--b3),transparent 70%)}
-.wrap{max-width:1160px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
-.glass{background:var(--glass);backdrop-filter:blur(22px) saturate(160%);-webkit-backdrop-filter:blur(22px) saturate(160%);border:1px solid var(--border);box-shadow:var(--shadow);border-radius:18px}
-.top{padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
-.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.brand-mark{width:34px;height:34px;border-radius:11px;display:grid;place-items:center;background:linear-gradient(135deg,var(--accent),#a855f7);color:#fff;font-weight:700}
-h1{font-size:15px;margin:0} h2{font-size:13px;margin:0}
-.grid{display:grid;grid-template-columns:1.1fr 1fr;gap:14px;align-items:start}
+.wrap{max-width:1180px;margin:0 auto;display:flex;flex-direction:column;gap:14px;min-width:0}
+.glass{background:var(--glass);backdrop-filter:blur(22px) saturate(160%);-webkit-backdrop-filter:blur(22px) saturate(160%);border:1px solid var(--border);box-shadow:var(--shadow);border-radius:18px;min-width:0}
+.top{padding:11px 16px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.brand-mark{width:34px;height:34px;border-radius:11px;display:grid;place-items:center;background:linear-gradient(135deg,var(--accent),#a855f7);color:#fff;font-weight:700;flex-shrink:0}
+h1{font-size:15px;margin:0;white-space:nowrap}
+h2{font-size:13px;margin:0;white-space:nowrap}
+.grid{display:grid;grid-template-columns:minmax(0,1.06fr) minmax(0,1fr);gap:14px;align-items:start}
 .col{display:flex;flex-direction:column;gap:14px;min-width:0}
-.card{padding:16px}
-.head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;flex-wrap:wrap}
-.chip{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600;background:var(--fill);color:var(--dim);border:1px solid var(--hair)}
+.card{padding:16px;min-width:0}
+.head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;flex-wrap:wrap;min-width:0}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600;background:var(--fill);color:var(--dim);border:1px solid var(--hair);max-width:100%;min-width:0;overflow:hidden;white-space:nowrap}
+.chip > span{overflow:hidden;text-overflow:ellipsis;min-width:0}
 .chip.good{background:var(--good-s);color:var(--good);border-color:transparent}
 .chip.warn{background:var(--warn-s);color:var(--warn);border-color:transparent}
 .chip.bad{background:var(--bad-s);color:var(--bad);border-color:transparent}
 .chip.accent{background:var(--accent-s);color:var(--accent);border-color:transparent}
-.dot{width:7px;height:7px;border-radius:50%;background:currentColor}
-.btn{appearance:none;border:1px solid var(--hair);background:var(--fill);color:var(--ink);font:inherit;font-size:13px;font-weight:600;padding:7px 14px;min-height:36px;border-radius:12px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.dot{width:7px;height:7px;border-radius:50%;background:currentColor;flex-shrink:0}
+.btn{appearance:none;border:1px solid var(--hair);background:var(--fill);color:var(--ink);font:inherit;font-size:13px;font-weight:600;padding:7px 13px;min-height:36px;border-radius:12px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;flex-shrink:0}
 .btn:hover:not(:disabled){background:var(--fill2)} .btn:disabled{opacity:.45;cursor:not-allowed}
 .btn.primary{background:var(--accent);color:#fff;border-color:transparent}
 .btn.good{background:var(--good);color:#fff;border-color:transparent}
+.btn.warn{background:var(--warn);color:#fff;border-color:transparent}
 .btn.danger{background:var(--bad-s);color:var(--bad);border-color:rgba(224,49,49,.25)}
-.btn.sm{font-size:12px;padding:5px 10px;min-height:32px}
-.fgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.field{display:flex;flex-direction:column;gap:5px}
-.field label{font-size:12px;font-weight:600;color:var(--dim)}
-input[type="text"],input[type="password"],input[type="number"],select{width:100%;font:inherit;font-size:13px;color:var(--ink);background:var(--fill);border:1px solid var(--hair);border-radius:11px;padding:8px 10px;outline:none}
+.btn.sm{font-size:12px;padding:5px 10px;min-height:31px;border-radius:10px}
+.btn.xs{font-size:11px;padding:3px 8px;min-height:25px;border-radius:8px}
+.fgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.field{display:flex;flex-direction:column;gap:5px;min-width:0}
+.field.full{grid-column:1/-1}
+.field label{font-size:12px;font-weight:600;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.input-group{display:flex;gap:6px;align-items:center;min-width:0}
+.input-group input{flex:1;min-width:0}
+input[type="text"],input[type="password"],input[type="number"],select{width:100%;max-width:100%;min-width:0;font:inherit;font-size:13px;color:var(--ink);background:var(--fill);border:1px solid var(--hair);border-radius:11px;padding:8px 10px;outline:none}
+select{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 input:focus,select:focus{border-color:var(--accent);background:var(--glass-s)}
 select option{background:var(--bg);color:var(--ink)}
-.specs{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px}
-.spec{padding:9px 11px;border-radius:12px;background:var(--fill);border:1px solid var(--hair)}
-.spec .k{font-size:11px;color:var(--faint)} .spec .v{font-size:13px;font-weight:700;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.specs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.spec{padding:9px 11px;border-radius:12px;background:var(--fill);border:1px solid var(--hair);min-width:0}
+.spec .k{font-size:11px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.spec .v{font-size:13px;font-weight:700;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mono{font-family:ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums}
-.rec-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.rec-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;border-radius:12px;background:var(--fill);border:1px solid var(--hair);font-size:12px}
-.rec-item.miss{opacity:.48}
-.logs{height:210px;overflow-y:auto;background:var(--fill2);border:1px solid var(--hair);border-radius:12px;padding:10px;font:11px/1.55 ui-monospace,Consolas,monospace;color:var(--dim);white-space:pre-wrap;word-break:break-word}
-.sw{display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--dim);cursor:pointer}
+.rec-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.rec-item{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;padding:9px 11px;border-radius:12px;background:var(--fill);border:1px solid var(--hair);font-size:12px;cursor:pointer;min-width:0}
+.rec-item .rname{display:flex;align-items:center;gap:7px;min-width:0;overflow:hidden}
+.rec-item .rname strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rec-item .rcnt{font-size:11px;color:var(--faint);white-space:nowrap}
+.rec-item.miss{opacity:.48;cursor:default}
+.seg{display:inline-flex;padding:3px;border-radius:11px;background:var(--fill);border:1px solid var(--hair);gap:2px}
+.seg button{appearance:none;border:none;background:transparent;color:var(--dim);font:inherit;font-size:12px;font-weight:600;padding:4px 10px;border-radius:8px;cursor:pointer;white-space:nowrap}
+.seg button.active{background:var(--glass-s);color:var(--ink);box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.kw-tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.kw-tag{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:600;background:var(--warn-s);color:var(--warn)}
+.kw-tag button{border:none;background:none;color:inherit;cursor:pointer;padding:0;font-weight:700;line-height:1}
+.lora-box{margin-top:10px;max-height:185px;overflow-y:auto;border:1px solid var(--hair);border-radius:12px;background:var(--fill)}
+.lora-item{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;padding:7px 10px;border-bottom:1px solid var(--hair);font-size:12px}
+.lora-item:last-child{border-bottom:none}
+.lora-item .lname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}
+.lora-empty{padding:18px;text-align:center;font-size:12px;color:var(--faint)}
+details.fold{padding:0;overflow:hidden}
+details.fold > summary{list-style:none;cursor:pointer;padding:13px 16px;display:flex;align-items:center;justify-content:space-between;font-size:13px;font-weight:700;user-select:none}
+details.fold > summary::-webkit-details-marker{display:none}
+details.fold > summary::after{content:"▸";color:var(--faint);transition:transform .15s}
+details.fold[open] > summary::after{transform:rotate(90deg)}
+details.fold .fbody{padding:12px 16px 14px;border-top:1px solid var(--hair)}
+.logs{height:185px;overflow-y:auto;background:var(--fill2);border:1px solid var(--hair);border-radius:12px;padding:10px;font:11px/1.55 ui-monospace,Consolas,monospace;color:var(--dim);white-space:pre-wrap;word-break:break-word}
+.sw{display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--dim);cursor:pointer;user-select:none}
 .sw input{accent-color:var(--accent);width:15px;height:15px}
-.toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);padding:8px 15px;border-radius:999px;font-size:12px;font-weight:600;opacity:0;pointer-events:none;transition:opacity .18s}
+.toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);padding:8px 15px;border-radius:999px;font-size:12px;font-weight:600;opacity:0;pointer-events:none;transition:opacity .18s;z-index:99}
 .toast.show{opacity:1}
 footer{text-align:right;font-size:11px;color:var(--faint)}
-@media(max-width:860px){.grid,.fgrid,.rec-grid,.specs{grid-template-columns:1fr}}
+@media(max-width:900px){.grid{grid-template-columns:1fr}.specs{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:600px){body{padding:10px}.fgrid,.rec-grid,.specs{grid-template-columns:1fr}.card{padding:13px}}
 </style>
 </head>
 <body>
 <div class="wrap">
   <header class="top glass">
-    <div class="row">
+    <div class="row" style="flex:1 1 260px">
       <div class="brand-mark">CP</div>
       <h1>ComfyParty 算力贡献端</h1>
-      <span class="chip" id="stChip"><i class="dot"></i><span id="stText">加载中…</span></span>
+      <span class="chip" id="stChip" style="max-width:260px"><i class="dot"></i><span id="stText">加载中…</span></span>
     </div>
     <div class="row">
       <button class="btn good" id="toggleOnlineBtn">🚀 一键上线</button>
-      <button class="btn" id="togglePauseBtn" style="display:none">⏸ 暂停接单</button>
-      <button class="btn sm" id="rescanBtn">🔍 重扫模型</button>
-      <button class="btn sm" id="themeBtn">◐</button>
+      <button class="btn sm" id="togglePauseBtn" style="display:none">⏸ 暂停</button>
+      <button class="btn sm" id="rescanBtn">🔍 重扫</button>
+      <button class="btn sm" id="themeBtn" title="切换日/夜主题">◐</button>
     </div>
   </header>
 
@@ -1244,61 +1275,95 @@ footer{text-align:right;font-size:11px;color:var(--faint)}
     <div class="col">
       <section class="card glass">
         <div class="head">
-          <h2>节点连接与隐私配置</h2>
-          <button class="btn primary sm" id="saveBtn">💾 保存配置</button>
+          <h2>节点接入设置</h2>
+          <button class="btn primary sm" id="saveBtn">💾 保存并应用</button>
         </div>
         <div class="fgrid">
-          <div class="field" style="grid-column:1/-1">
+          <div class="field full">
             <label>公网中转站（本机无需公网 IP，自动出站连接）</label>
             <select id="fHubPreset"></select>
           </div>
-          <div class="field" id="customHubWrap" style="grid-column:1/-1"><label>中转站地址 (Hub URL)</label><input id="fHub" type="text" placeholder="从小锅饭下载的版本已自动预填，或在此手动填写"></div>
-          <div class="field"><label>节点接入密钥 (cpw_...)</label><input id="fKey" type="password" placeholder="网页「贡献算力」里生成的密钥"></div>
-          <div class="field"><label>节点展示昵称</label><input id="fName" type="text" placeholder="例如：阿泽的4070Ti"></div>
-          <div class="field"><label>本机 ComfyUI 地址</label><input id="fComfy" type="text"></div>
-          <div class="field"><label>本机 Ollama 地址</label><input id="fOllama" type="text"></div>
-          <div class="field" style="grid-column:1/-1">
-            <label>隐私屏蔽 LoRA 关键词（逗号分隔，命中文件根本不上报）</label>
-            <input id="fExcl" type="text" placeholder="例如：private_face,my_lora">
+          <div class="field full" id="customHubWrap">
+            <label>自定义中转站地址</label>
+            <input id="fHub" type="text" placeholder="https://your-site.example/draw">
           </div>
-          <div class="field"><label>单次最大 LoRA 数（0=按显存自动）</label><input id="fMaxLora" type="number" min="0" max="6"></div>
-          <div class="field"><label>主人打游戏避让 GPU 阈值 (%)</label><input id="fGpuUtil" type="number" min="20" max="100"></div>
+          <div class="field">
+            <label>节点接入密钥 (cpw_...)</label>
+            <div class="input-group">
+              <input id="fKey" type="password" placeholder="网页「贡献算力」里生成">
+              <button class="btn sm" type="button" id="eyeKeyBtn" title="显示/隐藏密钥">👁</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>节点展示昵称</label>
+            <input id="fName" type="text" placeholder="例如：阿泽的4070Ti">
+          </div>
         </div>
         <div class="row" style="margin-top:12px;gap:16px">
           <label class="sw"><input type="checkbox" id="fShareOllama"> 共享本机 Ollama 扩写</label>
           <label class="sw"><input type="checkbox" id="fOwnerGuard"> 主人优先自动避让</label>
-          <label class="sw"><input type="checkbox" id="fNsfw"> 允许成人向提示词</label>
         </div>
       </section>
 
       <section class="card glass">
         <div class="head">
-          <h2>隐私屏蔽核验</h2>
-          <span class="chip good" id="exclChip">已屏蔽 0 个</span>
+          <h2>私人 LoRA 隐私屏蔽</h2>
+          <span class="chip good" id="exclChip"><span>已屏蔽 0 个</span></span>
         </div>
-        <details>
-          <summary style="cursor:pointer;font-size:12px;color:var(--dim)">展开查看：当前将公开共享的 LoRA 列表（确认不含你的私人模型）</summary>
-          <div id="sharedLoraList" class="logs" style="height:120px;margin-top:8px"></div>
-        </details>
+        <div class="input-group">
+          <input id="addKwInput" type="text" placeholder="输入关键词批量屏蔽（如 private_face），回车添加">
+          <button class="btn sm primary" type="button" id="addKwBtn">+ 屏蔽词</button>
+        </div>
+        <div class="kw-tags" id="kwTags"></div>
+
+        <div class="row" style="justify-content:space-between;margin-top:12px">
+          <div class="seg" id="loraTabSeg">
+            <button type="button" class="active" data-tab="shared">🟢 公开共享 (<span id="cntShared">0</span>)</button>
+            <button type="button" data-tab="excluded">🔒 已屏蔽 (<span id="cntExcl">0</span>)</button>
+          </div>
+          <input id="loraSearch" type="text" placeholder="搜 LoRA 名称…" style="flex:1;min-width:120px;max-width:210px;padding:5px 9px;font-size:12px">
+        </div>
+        <div class="lora-box" id="loraListBox"></div>
       </section>
+
+      <details class="card glass fold">
+        <summary><span>⚙ 高级硬件与本机服务地址</span></summary>
+        <div class="fbody">
+          <div class="fgrid">
+            <div class="field"><label>本机 ComfyUI 地址</label><input id="fComfy" type="text"></div>
+            <div class="field"><label>本机 Ollama 地址</label><input id="fOllama" type="text"></div>
+            <div class="field"><label>LoRA 上限（0=按显存自动）</label><input id="fMaxLora" type="number" min="0" max="6"></div>
+            <div class="field"><label>打游戏避让 GPU 阈值 (%)</label><input id="fGpuUtil" type="number" min="20" max="100"></div>
+          </div>
+          <div class="row" style="margin-top:10px">
+            <label class="sw"><input type="checkbox" id="fNsfw"> 允许本节点接成人向提示词</label>
+          </div>
+        </div>
+      </details>
     </div>
 
     <div class="col">
       <section class="card glass">
         <div class="head">
-          <h2>本机硬件与共享架构</h2>
-          <span class="chip accent mono" id="jobsChip">累计出图 0 张</span>
+          <h2>本机显卡与开放模型</h2>
+          <span class="chip accent mono" id="jobsChip"><span>累计出图 0 张</span></span>
         </div>
         <div class="specs">
-          <div class="spec"><div class="k">显卡 / LoRA上限</div><div class="v" id="spGpu">--</div></div>
+          <div class="spec"><div class="k">显卡 / LoRA上限</div><div class="v" id="spGpu" title="">--</div></div>
           <div class="spec"><div class="k">有效可用显存</div><div class="v mono" id="spVram">--</div></div>
-          <div class="spec"><div class="k">GPU 占用 / Ollama</div><div class="v mono" id="spUtil">--</div></div>
+          <div class="spec"><div class="k">GPU占用 / Ollama</div><div class="v mono" id="spUtil">--</div></div>
         </div>
         <div class="rec-grid" id="recGrid"></div>
       </section>
 
       <section class="card glass">
-        <div class="head"><h2>实时运行日志</h2><span class="mono" style="font-size:11px;color:var(--faint)" id="cfgPathLbl"></span></div>
+        <div class="head">
+          <h2>实时运行日志</h2>
+          <div class="row">
+            <span class="mono" style="font-size:11px;color:var(--faint);max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" id="cfgPathLbl"></span>
+            <button class="btn xs" type="button" id="copyLogBtn">复制日志</button>
+          </div>
+        </div>
         <div class="logs" id="logBox"></div>
       </section>
     </div>
@@ -1310,13 +1375,26 @@ footer{text-align:right;font-size:11px;color:var(--faint)}
 const $ = (id) => document.getElementById(id);
 let loadedOnce = false;
 let lastState = null;
+let excludeList = [];
+let loraTab = 'shared';
+let dirty = false;
 
-function toast(m){const e=$('toast');e.textContent=m;e.classList.add('show');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('show'),2600);}
+function toast(m){const e=$('toast');e.textContent=m;e.classList.add('show');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('show'),2500);}
+function shortName(s){return String(s||'').replace(/^.*[\\/]/,'').replace(/\.safetensors$/i,'');}
+function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+
 async function api(p, body){
   const r = await fetch(p, body !== undefined ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)} : {});
   const d = await r.json();
   if(!r.ok) throw new Error(d.error || '操作失败');
   return d;
+}
+
+function markDirty(flag){
+  dirty = flag;
+  const b = $('saveBtn');
+  b.className = flag ? 'btn warn sm' : 'btn primary sm';
+  b.textContent = flag ? '💾 有更改 · 点击应用' : '💾 保存并应用';
 }
 
 $('themeBtn').onclick = () => {
@@ -1325,19 +1403,22 @@ $('themeBtn').onclick = () => {
   localStorage.setItem('cpw-theme', cur);
 };
 
+$('eyeKeyBtn').onclick = () => {
+  const inp = $('fKey');
+  inp.type = inp.type === 'password' ? 'text' : 'password';
+};
+
 function syncHubPresets(presets, curUrl){
   const sel = $('fHubPreset');
   const norm = (curUrl || '').replace(/\/+$/, '');
   sel.innerHTML = '';
   (presets || []).forEach(p => {
     const o = document.createElement('option');
-    o.value = p.url;
-    o.textContent = p.label;
+    o.value = p.url; o.textContent = p.label;
     sel.appendChild(o);
   });
   const cust = document.createElement('option');
-  cust.value = '__custom__';
-  cust.textContent = '✏️ 手动填写其他中转站地址';
+  cust.value = '__custom__'; cust.textContent = '✏️ 手动填写其他中转站地址';
   sel.appendChild(cust);
   const matched = (presets || []).some(p => p.url === norm);
   sel.value = matched ? norm : '__custom__';
@@ -1346,20 +1427,78 @@ function syncHubPresets(presets, curUrl){
 
 $('fHubPreset').onchange = () => {
   const v = $('fHubPreset').value;
-  if(v && v !== '__custom__'){
-    $('fHub').value = v;
-    $('customHubWrap').style.display = 'none';
-  } else {
-    $('customHubWrap').style.display = 'flex';
-    $('fHub').focus();
-  }
+  if(v && v !== '__custom__'){ $('fHub').value = v; $('customHubWrap').style.display = 'none'; }
+  else { $('customHubWrap').style.display = 'flex'; $('fHub').focus(); }
+  markDirty(true);
 };
-$('fHub').oninput = () => {
+
+['fHub','fKey','fName','fComfy','fOllama','fMaxLora','fGpuUtil','fShareOllama','fOwnerGuard','fNsfw'].forEach(id => {
+  $(id).addEventListener('change', () => markDirty(true));
+});
+
+function renderKwTags(){
+  const box = $('kwTags');
+  box.innerHTML = '';
+  excludeList.forEach((kw, idx) => {
+    const sp = document.createElement('span');
+    sp.className = 'kw-tag';
+    sp.innerHTML = `<span>${esc(kw)}</span><button type="button" title="移除屏蔽词">✕</button>`;
+    sp.querySelector('button').onclick = async () => {
+      excludeList.splice(idx, 1);
+      await saveAndRefresh('已移除屏蔽词：' + kw);
+    };
+    box.appendChild(sp);
+  });
+}
+
+function renderLoraList(){
   if(!lastState) return;
-  const norm = $('fHub').value.trim().replace(/\/+$/, '');
-  const presets = lastState.hub_presets || [];
-  $('fHubPreset').value = presets.some(p => p.url === norm) ? norm : '__custom__';
-};
+  const q = $('loraSearch').value.trim().toLowerCase();
+  const src = loraTab === 'shared' ? (lastState.shared_loras || []) : (lastState.excluded_loras || []);
+  const filtered = q ? src.filter(x => x.toLowerCase().includes(q)) : src;
+  const box = $('loraListBox');
+  if(!filtered.length){
+    box.innerHTML = `<div class="lora-empty">${loraTab === 'shared' ? '没有匹配的公开 LoRA' : '暂无被屏蔽的 LoRA'}</div>`;
+    return;
+  }
+  box.innerHTML = '';
+  filtered.slice(0, 120).forEach(name => {
+    const row = document.createElement('div');
+    row.className = 'lora-item';
+    const sn = shortName(name);
+    row.innerHTML = `<span class="lname" title="${esc(name)}">${esc(sn)}</span>` +
+      (loraTab === 'shared' ? `<button type="button" class="btn xs danger">🙈 屏蔽</button>` : `<span class="mono" style="font-size:11px;color:var(--faint)">已保护</span>`);
+    const btn = row.querySelector('button');
+    if(btn){
+      btn.onclick = async () => {
+        if(!excludeList.includes(sn)) excludeList.push(sn);
+        await saveAndRefresh('已隐私屏蔽：' + sn);
+      };
+    }
+    box.appendChild(row);
+  });
+}
+
+document.querySelectorAll('#loraTabSeg button').forEach(b => {
+  b.onclick = () => {
+    loraTab = b.dataset.tab;
+    document.querySelectorAll('#loraTabSeg button').forEach(x => x.classList.toggle('active', x === b));
+    renderLoraList();
+  };
+});
+$('loraSearch').oninput = renderLoraList;
+
+async function addKeywords(){
+  const raw = $('addKwInput').value.trim();
+  if(!raw) return;
+  raw.split(/[,，\s]+/).map(s=>s.trim()).filter(Boolean).forEach(k => {
+    if(!excludeList.includes(k)) excludeList.push(k);
+  });
+  $('addKwInput').value = '';
+  await saveAndRefresh('已更新隐私屏蔽规则');
+}
+$('addKwBtn').onclick = addKeywords;
+$('addKwInput').onkeydown = (e) => { if(e.key === 'Enter'){ e.preventDefault(); addKeywords(); } };
 
 function fillForm(cfg, presets){
   $('fHub').value = cfg.hub || '';
@@ -1368,12 +1507,14 @@ function fillForm(cfg, presets){
   $('fName').value = cfg.name || '';
   $('fComfy').value = cfg.comfy_url || 'http://127.0.0.1:8188';
   $('fOllama').value = cfg.ollama_url || 'http://127.0.0.1:11434';
-  $('fExcl').value = (cfg.exclude_loras || []).join(', ');
+  excludeList = [...(cfg.exclude_loras || [])];
+  renderKwTags();
   $('fMaxLora').value = cfg.max_loras || 0;
   $('fGpuUtil').value = cfg.max_gpu_util || 65;
   $('fShareOllama').checked = !cfg.no_ollama;
   $('fOwnerGuard').checked = cfg.owner_guard !== false;
   $('fNsfw').checked = Boolean(cfg.allow_nsfw);
+  markDirty(false);
 }
 
 function readForm(){
@@ -1392,9 +1533,22 @@ function readForm(){
     allow_nsfw: $('fNsfw').checked,
     max_loras: Number($('fMaxLora').value) || 0,
     max_gpu_util: Number($('fGpuUtil').value) || 65,
-    exclude_loras: $('fExcl').value.split(/[,，]/).map(s=>s.trim()).filter(Boolean),
+    exclude_loras: excludeList,
     allowed_recipes,
   };
+}
+
+async function saveAndRefresh(msg){
+  try {
+    const d = await api('/api/config', readForm());
+    $('recGrid').dataset.built = '';
+    excludeList = [...(d.config.exclude_loras || [])];
+    renderKwTags();
+    syncHubPresets(d.hub_presets, d.config.hub);
+    render(d);
+    markDirty(false);
+    toast(msg || '配置已保存并生效');
+  } catch(e){ toast(e.message); }
 }
 
 function render(d){
@@ -1403,33 +1557,32 @@ function render(d){
   const stMap = {
     idle: ['good','已上线 · 空闲接单'],
     busy_job: ['accent','已上线 · 正在帮画'],
-    busy_owner: ['warn','已上线 · 主人优先避让'],
-    paused: ['warn','已上线 · 已暂停接单'],
-    offline: ['', d.conn_status === 'connecting' ? '正在连接中转站…' : (d.last_error ? '连接异常：' + d.last_error : '已下线')],
+    busy_owner: ['warn','已上线 · 主人优先'],
+    paused: ['warn','已上线 · 已暂停'],
+    offline: ['', d.conn_status === 'connecting' ? '正在连接中转站…' : (d.last_error ? '异常：' + d.last_error : '已下线')],
   };
   const [cls, txt] = stMap[d.state] || ['', d.state];
   $('stChip').className = 'chip ' + cls;
   $('stText').textContent = txt;
+  $('stChip').title = txt;
 
   const btn = $('toggleOnlineBtn');
-  if(d.online_desired){
-    btn.className = 'btn danger';
-    btn.textContent = '⏹ 一键下线';
-  } else {
-    btn.className = 'btn good';
-    btn.textContent = '🚀 一键上线';
-  }
+  if(d.online_desired){ btn.className = 'btn danger'; btn.textContent = '⏹ 一键下线'; }
+  else { btn.className = 'btn good'; btn.textContent = '🚀 一键上线'; }
   const pBtn = $('togglePauseBtn');
   pBtn.style.display = d.connected ? 'inline-flex' : 'none';
-  pBtn.textContent = d.paused ? '▶ 恢复接单' : '⏸ 暂停接单';
+  pBtn.textContent = d.paused ? '▶ 恢复' : '⏸ 暂停';
 
-  $('spGpu').textContent = `${d.gpu_name} · ≤${d.max_loras}`;
+  const gpuTxt = `${d.gpu_name} · ≤${d.max_loras}`;
+  $('spGpu').textContent = gpuTxt; $('spGpu').title = gpuTxt;
   $('spVram').textContent = `${d.vram_free_gb} / ${d.vram_total_gb} GB`;
   $('spUtil').textContent = `${d.gpu_util_pct != null ? d.gpu_util_pct + '%' : '--'} / ${d.ollama_models.length ? 'Ollama就绪' : '无Ollama'}`;
-  $('jobsChip').textContent = `累计出图 ${d.jobs_completed} 张`;
-  $('exclChip').textContent = `已物理屏蔽 ${d.excluded_count} 个私人模型 · 公开 ${d.shared_loras_count} 个`;
-  $('sharedLoraList').textContent = (d.shared_loras_sample || []).join('\n') || '（无）';
-  $('cfgPathLbl').textContent = d.config_path || '';
+  $('jobsChip').querySelector('span').textContent = `累计出图 ${d.jobs_completed} 张`;
+  $('exclChip').querySelector('span').textContent = `已物理屏蔽 ${d.excluded_count} 个`;
+  $('cntShared').textContent = d.shared_loras_count || 0;
+  $('cntExcl').textContent = d.excluded_count || 0;
+  $('cfgPathLbl').textContent = shortName(d.config_path || '');
+  $('cfgPathLbl').title = d.config_path || '';
 
   const allow = d.config.allowed_recipes || [];
   const grid = $('recGrid');
@@ -1439,12 +1592,16 @@ function render(d){
       const checked = r.ready && (allow.length === 0 || allow.includes(r.id));
       const div = document.createElement('label');
       div.className = 'rec-item' + (r.ready ? '' : ' miss');
-      div.innerHTML = `<span><input type="checkbox" value="${r.id}" ${checked?'checked':''} ${r.ready?'':'disabled'}> <strong>${r.name}</strong></span><span class="mono" style="color:var(--faint)">${r.ready ? r.model_count + ' 底模' : '缺 ' + r.missing.join('/')}</span>`;
+      div.innerHTML = `<span class="rname"><input type="checkbox" value="${r.id}" ${checked?'checked':''} ${r.ready?'':'disabled'}> <strong title="${esc(r.name)}">${esc(r.name)}</strong></span><span class="rcnt mono">${r.ready ? r.model_count + ' 底模' : '缺 ' + r.missing.join('/')}</span>`;
+      const cb = div.querySelector('input');
+      if(cb && !cb.disabled) cb.onchange = () => markDirty(true);
       grid.appendChild(div);
     });
     grid.dataset.built = '1';
     grid.dataset.cnt = String((d.recipes||[]).length);
   }
+
+  renderLoraList();
 
   const lb = $('logBox');
   const atBottom = lb.scrollHeight - lb.scrollTop - lb.clientHeight < 30;
@@ -1454,16 +1611,7 @@ function render(d){
 
 async function poll(){ try { render(await api('/api/state')); } catch {} }
 
-$('saveBtn').onclick = async () => {
-  try {
-    const d = await api('/api/config', readForm());
-    $('recGrid').dataset.built = '';
-    syncHubPresets(d.hub_presets, d.config.hub);
-    render(d);
-    toast('配置已保存并生效');
-  } catch(e){ toast(e.message); }
-};
-
+$('saveBtn').onclick = () => saveAndRefresh('配置已保存并生效');
 $('toggleOnlineBtn').onclick = async () => {
   try {
     if(lastState && lastState.online_desired){
@@ -1471,25 +1619,20 @@ $('toggleOnlineBtn').onclick = async () => {
       toast('已一键下线');
     } else {
       await api('/api/config', readForm());
+      markDirty(false);
       render(await api('/api/online', {}));
       toast('正在一键上线…');
     }
   } catch(e){ toast(e.message); }
 };
-
 $('togglePauseBtn').onclick = async () => {
-  try {
-    const ep = (lastState && lastState.paused) ? '/api/resume' : '/api/pause';
-    render(await api(ep, {}));
-  } catch(e){ toast(e.message); }
+  try { render(await api((lastState && lastState.paused) ? '/api/resume' : '/api/pause', {})); } catch(e){ toast(e.message); }
 };
-
 $('rescanBtn').onclick = async () => {
-  try {
-    $('recGrid').dataset.built = '';
-    render(await api('/api/rescan', {}));
-    toast('模型重扫完成');
-  } catch(e){ toast(e.message); }
+  try { $('recGrid').dataset.built = ''; render(await api('/api/rescan', {})); toast('模型重扫完成'); } catch(e){ toast(e.message); }
+};
+$('copyLogBtn').onclick = async () => {
+  try { await navigator.clipboard.writeText($('logBox').textContent); toast('已复制日志'); } catch {}
 };
 
 poll();

@@ -56,6 +56,10 @@
     return String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
+  function shortModelLabel(name) {
+    return String(name || '').replace(/^.*[\\/]/, '').replace(/\.(safetensors|ckpt|pt|gguf)$/i, '');
+  }
+
   function getHubBaseUrl() {
     let url = window.location.origin + window.location.pathname;
     if (url.endsWith('/index.html')) url = url.slice(0, -'/index.html'.length);
@@ -270,7 +274,8 @@
       match.models.forEach((m) => {
         const opt = document.createElement('option');
         opt.value = m;
-        opt.textContent = m;
+        opt.textContent = shortModelLabel(m);
+        opt.title = m;
         mSel.appendChild(opt);
       });
       if (prevM && match.models.includes(prevM)) {
@@ -453,7 +458,7 @@
       const row = document.createElement('div');
       row.className = 'lora-row';
       const optsList = avail.includes(item.name) ? avail : [item.name, ...avail];
-      const opts = optsList.map((n) => `<option value="${escHtml(n)}" ${n === item.name ? 'selected' : ''}>${escHtml(n)}</option>`).join('');
+      const opts = optsList.map((n) => `<option value="${escHtml(n)}" title="${escHtml(n)}" ${n === item.name ? 'selected' : ''}>${escHtml(shortModelLabel(n))}</option>`).join('');
       row.innerHTML = `
         <select>${opts}</select>
         <input type="range" min="0" max="1.5" step="0.05" value="${item.strength}">

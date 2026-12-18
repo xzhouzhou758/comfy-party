@@ -62,7 +62,7 @@
               </div>
               <div class="recipe-pills" id="recipePills"></div>
 
-              <div class="params-grid g3" style="margin-top:12px">
+              <div class="params-grid" style="margin-top:12px">
                 <div class="field">
                   <label>算力节点</label>
                   <select id="workerSelect">
@@ -73,10 +73,10 @@
                   <label>画风预设（含 LoRA）</label>
                   <select id="presetSelect"></select>
                 </div>
-                <div class="field">
-                  <label>底模变体</label>
-                  <select id="modelSelect"></select>
-                </div>
+              </div>
+              <div class="field" style="margin-top:10px">
+                <label>底模变体</label>
+                <select id="modelSelect"></select>
               </div>
             </div>
 
@@ -98,20 +98,20 @@
                 <button class="idea-pill" data-idea="雪后古风庭院红梅树下，汉服少女执油纸伞，漫天飞雪">雪夜红梅</button>
               </div>
 
-              <div class="params-grid g3" style="margin-top:10px">
-                <div class="field">
+              <div class="expand-controls">
+                <div class="field field-grow">
                   <label>画风倾向</label>
                   <select id="styleSelect"></select>
                 </div>
-                <div class="field">
+                <div class="field field-fit">
                   <label>输出语言</label>
                   <div class="seg" id="langSeg">
                     <button type="button" class="active" data-lang="zh">纯中文</button>
                     <button type="button" data-lang="en">英文+校对</button>
                   </div>
                 </div>
-                <div class="field">
-                  <label>方案数量</label>
+                <div class="field field-fit">
+                  <label>方案数</label>
                   <div class="seg" id="varSeg">
                     <button type="button" class="active" data-var="1">1 条</button>
                     <button type="button" data-var="3">3 条</button>
@@ -211,8 +211,8 @@
             </details>
           </div>
 
-          <!-- 右侧：实时出图舞台 -->
-          <div class="col-stack">
+          <!-- 右侧：实时出图舞台（桌面悬停跟随） -->
+          <div class="col-stack sticky-col">
             <div class="card glass">
               <div class="card-head">
                 <h2 class="card-title">实时预览</h2>
@@ -294,7 +294,7 @@
                 <div class="code-box" id="freshKeyVal"></div>
               </div>
 
-              <div style="margin-top:14px;overflow-x:auto">
+              <div class="table-scroll" style="margin-top:14px">
                 <table class="key-table">
                   <thead>
                     <tr>
@@ -321,7 +321,7 @@
               <div class="actions-row" style="margin-top:10px">
                 <button class="btn sm" id="copyWorkerCmdBtn">复制命令行启动</button>
                 <button class="btn sm" id="copyCheckCmdBtn">复制模型自检</button>
-                <span class="chip accent">直接运行 python comfy_worker.py 会打开本机 18289 一键上下线面板</span>
+                <span class="chip accent"><span>运行后打开 127.0.0.1:18289 一键上下线</span></span>
               </div>
             </div>
 

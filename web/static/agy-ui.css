@@ -222,6 +222,16 @@ body::before {
   color: var(--dim);
   border: 1px solid var(--hair);
   white-space: nowrap;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .chip.good { background: var(--good-soft); color: var(--good); border-color: transparent; }
@@ -308,6 +318,8 @@ input[type="number"],
 select,
 textarea {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   font: inherit;
   font-size: 13px;
   color: var(--ink);
@@ -317,6 +329,12 @@ textarea {
   padding: 8px 11px;
   outline: none;
   transition: border-color 140ms ease, background 140ms ease;
+}
+
+select {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 input:focus, select:focus, textarea:focus { border-color: var(--accent); background: var(--glass-strong); }
